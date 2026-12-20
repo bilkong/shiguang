@@ -19,7 +19,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from . import finished_layout as layout_rules
 from . import chinese_workshop, service, workshop_chapters as chapter_rules
-from .delivery import Brief, database, get
+from .delivery import Brief, database, get, unlocked
 from .documents import LOCK
 from .illustrations import ART
 from .models import Material, Render, Section
@@ -154,7 +154,9 @@ def load(db, key):
     return space
 
 
-def store(db, key, space):
+def store(db, key, space, *, worker=False):
+    if not worker:
+        unlocked(db, key)
     old = load(db, key)
     if old.version != space.version:
         raise HTTPException(409, "商品已在其他页面更新，请刷新后再操作。")
@@ -609,6 +611,7 @@ async def batch_progress(body: BatchRequest):
 
 async def run_batch(body, emit=None):
     with database() as db:
+        unlocked(db, body.key)
         space = load(db,body.key)
         title = get(db,body.key)["title"]
     if space.version != body.version:
@@ -650,7 +653,7 @@ def batch_range(f, size):
     return None
 
 
-async def make_one(key, space, title, f, days, emit=None):
+async def make_one(key, space, title, f, days, emit=None, persist=None):
     span = day_range(f)
     label = f"第{days[0]}–{days[1]}天" if days else "整份"
     context = {"商品":title,"策划要求":space.brief.model_dump(),
@@ -665,11 +668,14 @@ async def make_one(key, space, title, f, days, emit=None):
         if emit:
             emit(dict(file=f.id, stage=label, **info))
 
-    def checkpoint():
+    def checkpoint(final=False, code=0):
+        if persist:
+            return persist(f, final, code)
         with database() as db:
             db.execute("BEGIN IMMEDIATE")
             store(db, key, space)
 
+    code = 0
     trace = uuid.uuid4().hex[:8]
     tag = f"workshop ref={trace} SG{key:04d} file={f.name!r} batch={label}"
     started = time.monotonic()
@@ -714,7 +720,7 @@ async def make_one(key, space, title, f, days, emit=None):
         cause=exc.__cause__ or exc.__context__ or exc
         log.warning("%s status=%d elapsed=%.2fs type=%s detail=%s",tag,code,
                     time.monotonic()-started,type(cause).__name__,message)
-    checkpoint()
+    checkpoint(True, code)
     report(saved=not f.error, failed=bool(f.error))
     if not f.error:
         log.info("%s status=200 elapsed=%.2fs sections=%d",tag,time.monotonic()-started,len(sections))

@@ -13,7 +13,10 @@ from .revision import revise
 from .delivery import router as delivery_router
 from .workshop import router as workshop_router
 
-app = FastAPI(title="拾光教研")
+from .jobs import router as job_router, lifespan
+
+app = FastAPI(title="拾光教研", lifespan=lifespan)
+app.include_router(job_router)
 app.include_router(delivery_router)
 app.include_router(workshop_router)
 app.add_middleware(
@@ -105,6 +108,7 @@ if (ROOT / "frontend/dist").exists():
     def frontend_page():
         return FileResponse(ROOT / "frontend/dist/index.html")
 
+    app.add_api_route("/tasks", frontend_page, methods=["GET"], include_in_schema=False)
     app.add_api_route("/products", frontend_page, methods=["GET"], include_in_schema=False)
     for page in ("exams", "lessons", "review", "early"):
         app.add_api_route(f"/{page}", frontend_page, methods=["GET"], include_in_schema=False)

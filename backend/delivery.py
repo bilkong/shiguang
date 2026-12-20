@@ -37,9 +37,18 @@ def database():
             db.execute("""CREATE TABLE IF NOT EXISTS goods (
                 id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT, share BLOB,
                 source BLOB, uploads TEXT DEFAULT '[]')""")
+            db.execute("""CREATE TABLE IF NOT EXISTS production (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, product INTEGER, active INTEGER,
+                priority INTEGER, data TEXT)""")
+            db.execute('CREATE UNIQUE INDEX IF NOT EXISTS production_one ON production(product) WHERE active=1')
             yield db
     finally:
         db.close()
+
+
+def unlocked(db, key):
+    if db.execute('SELECT 1 FROM production WHERE product=? AND active=1', (key,)).fetchone():
+        raise HTTPException(409, '该商品已有后台任务。请等待完成或取消任务后再修改。')
 
 
 def encode(value):
@@ -129,6 +138,7 @@ def create(product: NewProduct):
 def save(key: int, product: Product):
     with database() as db:
         db.execute("BEGIN IMMEDIATE")
+        unlocked(db, key)
         current = record(get(db, key))
         if current["uploads"] and product.link and str(product.link) == current["link"]:
             linked = current["linkedUpload"]
@@ -144,6 +154,9 @@ def save(key: int, product: Product):
 @router.post("/{key:int}/remove")
 def remove(key: int):
     with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        unlocked(db, key)
+        db.execute("DELETE FROM production WHERE product=?", (key,))
         db.execute("DELETE FROM goods WHERE id=?", (key,))
         db.execute("DELETE FROM workshops WHERE product=?", (key,))
         db.execute("DELETE FROM revised WHERE product=?", (key,))

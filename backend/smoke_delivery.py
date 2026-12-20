@@ -17,7 +17,7 @@ from .documents import browser_path
 from .main import app
 
 
-async def simulated_ai(cfg, messages):
+async def simulated_ai(cfg, messages, notify=None):
     if "数字商品选题编辑" in messages[0]["content"]:
         params=json.loads(messages[1]["content"])
         assert params["field"]=="幼儿早教"
@@ -127,7 +127,7 @@ def run():
                 click("撤回上次调整")
                 expect(page.get_by_text("口算加法",exact=True)).to_be_visible()
                 click("采用方案并编辑文件")
-                click("一键制作全部文件")
+                click("一键后台制作全部文件")
                 expect(page.get_by_text("制作完成", exact=True)).to_be_visible()
                 page.reload()
                 page.get_by_role("button",name="编辑原稿",exact=True).first.click()

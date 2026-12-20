@@ -37,6 +37,7 @@ import {
 } from "./data";
 import { custom, editions, recommendation, shenzhen } from "./editions";
 import { AIProfileSwitch, Settings } from "./Settings";
+import { JobProvider, TaskNav, TaskCenter } from "./Tasks";
 import { Products } from "./Products";
 import { Progress, generateStream, type Step } from "./Progress";
 import { pages, readRoute } from "./routes";
@@ -137,7 +138,7 @@ function App() {
     fail("");
   }, [location.pathname]);
   useEffect(() => {
-    document.title = location.pathname === "/products" ? "商品工坊 · 拾光教研" :
+    document.title = location.pathname === "/tasks" ? "任务中心 · 拾光教研" : location.pathname === "/products" ? "商品工坊 · 拾光教研" :
       `${route ? (id < 0 ? "工作台" : modes[id]) : "页面不存在"}${route?.preview ? " · 预览" : ""} · 拾光教研`;
   }, [id, location.pathname]);
   function toggleSettings(tab?: "ai" | "search") {
@@ -284,6 +285,7 @@ function App() {
             ))}
             <NavLink to="/products" aria-disabled={busy} className={({ isActive }) => isActive ? "selected" : ""}
               onClick={e => { if (busy) e.preventDefault(); }}>商品工坊</NavLink>
+            <TaskNav busy={busy}/>
           </nav>
           <div className="settings-controls">
             <AIProfileSwitch disabled={busy} open={!!settings} />
@@ -295,7 +297,7 @@ function App() {
         </div>
       </header>
       <PageContent>
-        {location.pathname === "/products" ? <Products /> : !route ? (
+        {location.pathname === "/tasks" ? <TaskCenter/> : location.pathname === "/products" ? <Products /> : !route ? (
           <section className="panel">
             <h2>页面不存在</h2>
             <Link to="/">返回工作台</Link>
@@ -646,5 +648,5 @@ function App() {
   );
 }
 createRoot(document.getElementById("root")!).render(
-  <BrowserRouter><App /></BrowserRouter>,
+  <BrowserRouter><JobProvider><App /></JobProvider></BrowserRouter>,
 );

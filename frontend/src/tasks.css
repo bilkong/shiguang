@@ -1,0 +1,28 @@
+.bar nav:has(.jobBadge), .bar nav:has(a[href='/tasks']) {gap:clamp(12px,2vw,30px);white-space:nowrap}
+.jobBadge{background:#2063ce;color:white;min-width:19px;text-align:center;font-size:12px;border-radius:16px;padding:2px 5px;margin-left:5px}
+.taskPage{max-width:1000px;margin:0 auto;display:grid;gap:18px;padding-bottom:40px;color:#203553}
+.taskPage h2,.taskPage h3,.taskCard h3{margin:0}
+.taskCard,.taskPage>.panel.taskCard{display:grid;gap:13px;padding:22px 25px;min-width:0;overflow-wrap:anywhere}
+.taskPage small,.taskCard small{color:#627793;font-size:13px;display:block;line-height:1.6}
+.jobLine,.jobActions,.jobNotice,.jobActions button,.jobActions label{display:flex;align-items:center;flex-wrap:wrap;gap:9px}
+.jobLine{justify-content:space-between;font-size:14px}
+.jobActions button,.jobActions select{background:white;border:1px solid #dae4ef;color:#345177;font-size:14px;border-radius:9px;padding:8px 12px;cursor:pointer;width:auto;min-height:34px}
+.jobActions button svg{width:15px;height:15px}
+.jobActions button:hover,.jobActions button[aria-pressed=true]{color:#185dc6;border-color:#aacbfe;background:#e9f2ff}
+.jobActions button:disabled{opacity:.5}
+.taskCard a,.jobEmpty a{color:#2365c9;text-decoration:none;font-size:14px}
+.jobStats{display:grid;grid-template-columns:repeat(4,1fr);gap:14px}
+.jobStats>div{background:white;border:1px solid #dfe9f6;padding:17px 22px;border-radius:16px}
+.jobStats b{display:block;font-size:28px;color:#1c4789;margin-top:6px;font-variant-numeric:tabular-nums}
+.jobStats>div:last-child b{color:#b65b27}
+.jobTrack{height:7px;border-radius:12px;overflow:hidden;background:#e9eff6}
+.jobTrack i{display:block;background:#3684ef;height:100%;transition:width .3s}
+.jobState{border-radius:20px;padding:5px 11px;font-size:13px;color:#51647e;background:#edf2f7;white-space:nowrap}
+.jobState.running{color:#155abc;background:#e6f1ff}.jobState.done{background:#dff7ee;color:#107354}.jobState.failed{background:#fff0eb;color:#b83c1e}
+.taskCard summary{cursor:pointer;color:#496281;font-size:14px;padding-top:13px;border-top:1px solid #edf1f6}
+.jobUnits>div{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:15px;border-top:1px solid #edf1f6;padding:13px 0;font-size:14px}
+.jobUnits{margin-top:12px}.taskCard [role=alert],.taskPage [role=alert]{color:#af382a}
+.jobEmpty{text-align:center;padding:55px;color:#5075a2}.jobEmpty h3{margin:18px}
+.jobNotice{position:fixed;right:20px;bottom:24px;background:#163a68;color:white;z-index:1000;padding:14px 18px;max-width:90vw;border-radius:13px;box-shadow:0 8px 25px #132a4b33}.jobNotice a,.jobNotice button{color:inherit;background:none;border:none;cursor:pointer}
+@media(max-width:760px){.jobStats{grid-template-columns:1fr 1fr;gap:9px}.taskPage{gap:12px}.taskCard,.taskPage>.panel.taskCard{padding:15px}.jobUnits>div{gap:7px}.bar nav:has(a[href='/tasks']){overflow-x:auto;gap:16px}}
+@media(min-width:761px) and (max-width:1080px){.bar nav:has(a[href='/tasks']){gap:11px;font-size:14px;max-width:calc(100% - 335px);overflow-x:auto}.bar .brand{white-space:nowrap;font-size:18px}}

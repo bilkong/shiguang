@@ -1,0 +1,175 @@
+"""Offline production queue regression tests. All records go into a temporary DB."""
+import asyncio
+import json
+import threading
+from contextlib import ExitStack
+import time
+import unittest
+from unittest.mock import patch
+
+from fastapi import HTTPException
+from fastapi.testclient import TestClient
+from . import jobs, service, test_batches, test_chapters
+from .main import app
+
+
+class QueueTests(unittest.TestCase):
+    def setUp(self):
+        test_batches.BatchTests.setUp(self)
+        self.enterContext(patch.object(service,'config',return_value={}))
+        self.model = self.enterContext(patch.object(service,'invoke'))
+        self.model.return_value = test_batches.reply(1)
+        self.servers = self.enterContext(ExitStack())
+        self.c = self.servers.enter_context(TestClient(app))
+        self.enterContext(patch.object(jobs,'BACKOFF',(.03,.05)))
+
+    def files(self, key, names):
+        if key!=1:
+            self.c.post('/api/delivery',json={'title':f'练习{key}'}).raise_for_status()
+        url=f'/api/workshop/{key}'
+        s=self.c.get(url).json()
+        s['files']=[dict(id=n,name=n,lengthMode='short') for n in names]
+        self.c.post(url,json=s).raise_for_status()
+
+    def submit(self,key=1,**kwargs):
+        v=self.c.get(f'/api/workshop/{key}').json()['version']
+        return self.c.post('/api/jobs',json=dict(key=key,version=v,**kwargs)).raise_for_status().json()['id']
+
+    def action(self,jid,action):
+        return self.c.post(f'/api/jobs/{jid}/{action}',json={}).raise_for_status().json()
+
+    def wait(self,jid,state):
+        end=time.monotonic()+4
+        while time.monotonic()<end:
+            job=next(j for j in self.c.get('/api/jobs').json()['jobs'] if j['id']==jid)
+            if job['state']==state:
+                return job
+            time.sleep(.01)
+        self.fail(str(job))
+
+    def test_dynamic_slots_and_merge(self):
+        self.files(1,'abcd')
+        gate=threading.Event()
+        advanced=threading.Event()
+        async def reply(cfg,messages,notify):
+            name=json.loads(messages[-1]['content'])['本次文件']
+            if name=='a':
+                notify(chars=72)
+                while not gate.is_set(): await asyncio.sleep(.005)
+            if name=='c': advanced.set()
+            return test_batches.reply(1)
+        self.model.side_effect=reply
+        jid=self.submit(parallel=2)
+        self.assertTrue(advanced.wait(2))
+        self.assertIn('72',self.wait(jid,'running')['files'][0]['detail'])
+        s=self.c.get(self.url).json()
+        self.assertEqual(self.c.post(self.url,json=s).status_code,409)
+        self.assertEqual(self.c.post('/api/jobs',json=dict(key=1,version=s['version'])).status_code,409)
+        self.assertEqual(self.c.post('/api/delivery/1/remove',json={}).status_code,409)
+        gate.set()
+        self.wait(jid,'done')
+        self.assertEqual([f['source']['material']['title'] for f in self.c.get(self.url).json()['files']],list('abcd'))
+        self.assertEqual(self.model.await_count,4)
+
+    def test_pause_restart_chapter(self):
+        s=self.c.get(self.url).json()
+        s['files'][0].update(name='阅读精练',instruction='选2篇文本，每篇设问',lengthMode='chapters')
+        self.c.post(self.url,json=s).raise_for_status()
+        first=threading.Event()
+        gate=threading.Event()
+        async def reply(cfg,messages,notify):
+            if self.model.await_count==1: return test_chapters.outline
+            first.set()
+            while not gate.is_set(): await asyncio.sleep(.005)
+            return test_chapters.text('甲' if self.model.await_count==2 else '乙')
+        self.model.side_effect=reply
+        jid=self.submit()
+        self.assertTrue(first.wait(2))
+        self.assertEqual(self.action(jid,'pause')['state'],'pausing')
+        gate.set()
+        self.wait(jid,'paused')
+        self.servers.close()
+        self.c=self.servers.enter_context(TestClient(app))
+        self.wait(jid,'paused')
+        self.action(jid,'resume')
+        self.wait(jid,'done')
+        self.assertEqual(self.model.await_count,3)
+        self.assertEqual([v['passage'] for v in self.c.get(self.url).json()['files'][0]['source']['material']['sections']],['甲','乙'])
+
+    def test_priority_cancel_and_limit(self):
+        for n,name in enumerate('abc',1): self.files(n,name)
+        self.c.post('/api/jobs/limit',json={'parallel':1}).raise_for_status()
+        started=[]
+        async def reply(cfg,messages,notify):
+            name=json.loads(messages[-1]['content'])['本次文件']
+            started.append(name)
+            if name=='a': await asyncio.sleep(20)
+            return test_batches.reply(1)
+        self.model.side_effect=reply
+        a,b,c=[self.submit(n) for n in (1,2,3)]
+        self.wait(b,'queued')
+        self.action(c,'top')
+        self.action(a,'cancel')
+        self.wait(a,'cancelled')
+        self.wait(b,'done')
+        self.assertEqual(started,list('acb'))
+        self.assertIsNone(self.c.get(self.url).json()['files'][0]['source'])
+
+    def test_retry_only_failed(self):
+        self.files(1,'ab')
+        self.model.side_effect=[HTTPException(504,'超时'),test_batches.reply(2),HTTPException(504,'超时'),HTTPException(504,'超时'),test_batches.reply(1)]
+        jid=self.submit(parallel=1)
+        job=self.wait(jid,'failed')
+        self.assertEqual([f['state'] for f in job['files']],['failed','done'])
+        self.action(jid,'retry')
+        self.wait(jid,'done')
+        self.assertEqual(self.model.await_count,5)
+
+    def test_restart_preserves_checkpoint(self):
+        started=threading.Event()
+        async def reply(cfg,messages,notify):
+            if self.model.await_count==1: return test_batches.reply(11,12)
+            if self.model.await_count==2:
+                started.set()
+                await asyncio.sleep(20)
+            return test_batches.reply(13)
+        self.model.side_effect=reply
+        jid=self.submit()
+        self.assertTrue(started.wait(2))
+        self.servers.close()
+        self.c=self.servers.enter_context(TestClient(app))
+        self.wait(jid,'done')
+        self.assertEqual(self.model.await_count,3)
+        self.assertEqual(len(self.c.get(self.url).json()['files'][0]['source']['material']['sections']),3)
+
+    def test_single_scheduler(self):
+        with self.assertRaisesRegex(RuntimeError,'锁定任务队列'):
+            with TestClient(app):
+                self.fail('第二个服务不能接管运行中的队列')
+
+    def test_permanent_error_and_stale_retry(self):
+        self.files(1,'a')
+        self.model.side_effect=HTTPException(502,'AI 返回 HTTP 400，请检查地址、权限与配额')
+        jid=self.submit()
+        self.wait(jid,'failed')
+        self.assertEqual(self.model.await_count,1)
+        data=self.c.get(self.url).json()
+        data['files'][0]['instruction']='修改内容'
+        self.c.post(self.url,json=data).raise_for_status()
+        self.assertEqual(self.c.post(f'/api/jobs/{jid}/retry',json={}).status_code,409)
+
+    def test_cancel_keeps_saved_days(self):
+        started=threading.Event()
+        async def reply(cfg,messages,notify):
+            if self.model.await_count==1: return test_batches.reply(11,12)
+            started.set()
+            await asyncio.sleep(20)
+        self.model.side_effect=reply
+        jid=self.submit()
+        self.assertTrue(started.wait(2))
+        self.action(jid,'cancel')
+        self.assertEqual(len(self.c.get(self.url).json()['files'][0]['partial']),2)
+        self.model.side_effect=None
+        self.model.return_value=test_batches.reply(13)
+        self.wait(self.submit(),'done')
+        self.assertEqual(self.model.await_count,3)

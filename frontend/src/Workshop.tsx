@@ -23,7 +23,7 @@ import type { Product } from "./Products";
 import { Promotion } from "./Promotion";
 import type { FinishedLayout } from "./Preview";
 import type { Layout } from "./ReviewLayout";
-import { produce } from "./workshopStream";
+import { useJobs, WorkingFiles } from "./Tasks";
 import "./workshop.css";
 
 const Preview = lazy(() => import("./Preview"));
@@ -169,14 +169,14 @@ export function Workshop({
   const [expanded, expand] = useState(false);
   const [message, compose] = useState("");
   const [history, remember] = useState<{before: Proposal; request: string; reply: string}[]>([]);
-  const stop = useRef(false);
-  const [liveFiles, setLiveFiles] = useState<Record<string, string>>({});
-  const [parallel, setParallel] = useState(2);
+  const {jobs,reload} = useJobs();
+  const job = jobs.find(j=>j.key===item.id && ['running','queued','paused','pausing'].includes(j.state));
+  const latest = jobs.filter(j=>j.key===item.id).sort((a,b)=>b.id-a.id)[0];
+  const [parallel, setParallel] = useState(3);
   const [batchDays, setBatchDays] = useState(2);
   const base = "workshop/" + item.id;
   useEffect(() => {
     let live = true;
-    stop.current = false;
     api(base)
       .then((r) => r.json())
       .then((d) => {
@@ -185,9 +185,16 @@ export function Workshop({
       .catch((e) => fail(e.message));
     return () => {
       live = false;
-      stop.current = true;
     };
   }, [base]);
+  const needUpdate = !!data && !!latest && latest.version > data.version;
+  useEffect(()=>{
+    if (!needUpdate || (job && !edit) || busy) return;
+    let live=true;
+    api(base).then(r=>r.json()).then(d=>{if(live){set(d);status("");return refresh();}})
+      .catch(e=>{if(live)fail(e.message);});
+    return ()=>{live=false;};
+  },[base,needUpdate,job?.id,busy,latest?.version,edit]);
   useEffect(() => {
     if (edit) {
       lastViewed.current = edit;
@@ -220,7 +227,6 @@ export function Workshop({
       fail((e as Error).message);
       status("");
     } finally {
-      setLiveFiles({});
       wait(false);
     }
   }
@@ -294,58 +300,9 @@ export function Workshop({
       !confirm("重新制作这份文件？成功后可恢复上一次原稿。")
     )
       return;
-    stop.current = false;
-    let state = s;
-    let failures = 0;
-    const todo = one
-      ? [one]
-      : files.filter(
-          (d) => !d.parent && (!d.source || d.partial?.length || d.chapters?.length) && !d.imported,
-        );
-    const total = todo.length;
-    let finished = 0;
-    while (todo.length && !stop.current) {
-      const group = todo.splice(0, parallel);
-      status(`已处理 ${finished}/${total} 份 · 本批 ${group.length} 份`);
-      setLiveFiles(Object.fromEntries(group.map(f => [f.id, "准备中…"])));
-      const result = await produce({
-        key: item.id,
-        version: state.version,
-        file: group[0].id,
-        additional: group.slice(1).map(f => f.id),
-        days: batchDays,
-      }, (id, text) => setLiveFiles(prev => ({ ...prev, [id]: text })));
-      state = result.space;
-      set(state);
-      if (result.processed?.length !== group.length)
-        throw Error("返回的文件数与当前批次不符，请刷新后继续。");
-      let pause = false;
-      const unfinished: Doc[] = [];
-      for (const original of group) {
-        const f = state.files.find(d => d.id === original.id)!;
-        if (f.error) {
-          finished++;
-          if (++failures >= 2) pause = true;
-        } else {
-          if (f.kind === "exercise" || f.kind === "document") failures = 0;
-          if (f.partial?.length) unfinished.push(f);
-          else finished++;
-        }
-      }
-      todo.unshift(...unfinished);
-      if (pause || stop.current || !todo.length) await refresh();
-      if (pause) {
-        status("连续两次制作失败，队列已暂停。本批成果已保留，请检查错误或降低并发数后继续。");
-        return;
-      }
-    }
-    status(
-      stop.current
-        ? "已暂停，继续制作将从未完成的批次开始。"
-        : state.files.some((d) => d.error)
-          ? "部分文件制作失败，请查看提示并单独重试。"
-          : "本轮制作完成，请预览并核对内容。",
-    );
+    await api("jobs", {key:item.id,version:s.version,file:one?.id || "",parallel,days:batchDays});
+    await reload();
+    status("");
   }
   async function applyDraft(f: Doc) {
     const original = files.find((d) => d.id === f.id);
@@ -362,6 +319,7 @@ export function Workshop({
     { id: String(item.id), tab: "files", edit: f.id, view: "finished" }, { replace },
   );
   if (edit && query.get("view") === "finished") {
+    if (needUpdate && !error && (!current || !canPreview(current))) return <section className="panel">正在读取最新成品…</section>;
     if (!current || !canPreview(current)) return (
       <section className="panel">成品已不可用。<button onClick={() => go("files")}>返回资料制作</button></section>
     );
@@ -377,7 +335,7 @@ export function Workshop({
           back={() => nav({ id: String(item.id), tab: "files" }, { replace: true })}
           finished={{
             path: `${base}/file/${current.id}/pdf?v=${s.version}`,
-            layout: (root?.source?.mode === "复习资料" || current.kind === "answers") &&
+            layout: !job && (root?.source?.mode === "复习资料" || current.kind === "answers") &&
               root?.kind !== "award" && root?.kind !== "tracker" ? {
                 path: `${base}/layout/${current.id}`,
                 version: s.version,
@@ -394,7 +352,7 @@ export function Workshop({
                 <button disabled={!index} onClick={() => preview(ready[index - 1], true)}>上一份</button>
                 <button disabled={index === ready.length - 1} onClick={() => preview(ready[index + 1], true)}>下一份</button>
               </div>}
-              {root?.source && <button className="primary full" onClick={() => go("files", root.id)}>
+              {!job && root?.source && <button className="primary full" onClick={() => go("files", root.id)}>
                 {current.parent ? "编辑关联原稿" : "编辑原稿"}
               </button>}
             </>,
@@ -403,6 +361,7 @@ export function Workshop({
       </Suspense>
     );
   }
+  if (job) return <div className="work"><h2>{item.title}</h2><WorkingFiles job={job}/></div>;
   if (edit && current?.source) {
     const src = current.source;
     return (
@@ -469,13 +428,6 @@ export function Workshop({
         </p>
       )}
       {progress && <div role="status">{progress}</div>}
-      {Object.keys(liveFiles).length > 0 && (
-        <section className="panel batch-progress" aria-label="文件制作进度">
-          {Object.entries(liveFiles).map(([id, text]) => (
-            <div key={id}><strong>{files.find(f => f.id === id)?.name}</strong><small>{text}</small></div>
-          ))}
-        </section>
-      )}
       {tab === "delivery" &&
         delivery(
           files.length > 1 || (!item.source && !!files.length),
@@ -883,7 +835,7 @@ export function Workshop({
                 onChange={e => setParallel(Number(e.target.value))}
               >
                 {[1, 2, 3, 4].map(n => (
-                  <option key={n} value={n}>{n === 1 ? "逐份制作" : `同时制作 ${n} 份`}</option>
+                  <option key={n} value={n}>{n === 1 ? "逐份制作" : `最多并发 ${n} 份`}</option>
                 ))}
               </select>
               {files.some((f) => f.kind === "exercise" &&
@@ -902,20 +854,9 @@ export function Workshop({
                   ))}
                 </select>
               )}
-              {busy ? (
-                <button
-                  className="outline"
-                  onClick={() => {
-                    stop.current = true;
-                    status("当前批次保存后暂停");
-                  }}
-                >
-                  暂停队列
-                </button>
-              ) : (
                 <button
                   className="primary"
-                  disabled={
+                  disabled={busy ||
                     (complete && !files.some((d) => d.partial?.length || d.chapters?.length)) ||
                     !!draft
                   }
@@ -928,9 +869,8 @@ export function Workshop({
                       ? "制作完成"
                       : done
                         ? "继续制作"
-                        : "一键制作全部文件"}
+                        : "一键后台制作全部文件"}
                 </button>
-              )}
               <button
                 className="outline"
                 disabled={busy || !complete}
