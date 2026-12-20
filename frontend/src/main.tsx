@@ -11,18 +11,17 @@ import {
 } from "react-router-dom";
 import {
   ArrowLeft,
-  ArrowRight,
   BookOpen,
   Settings2,
   Globe2,
   Sparkles,
   Eye,
   FileText,
-  Lightbulb,
   SunMedium,
   Check,
 } from "lucide-react";
-import { Landscape, Stationery } from "./Art";
+import { Home } from "./Home";
+import { Stationery } from "./Art";
 import {
   api,
   descriptions,
@@ -303,47 +302,7 @@ function App() {
             <Link to="/">返回工作台</Link>
           </section>
         ) : id === -1 ? (
-          <>
-            <section className="hero">
-              <Landscape />
-              <div className="intro">
-                <span className="badge">
-                  <Sparkles size={15} /> AI 教学助手
-                </span>
-                <h1>拾光教研</h1>
-                <p>让备课更轻松，让教学更高效。</p>
-              </div>
-            </section>
-            <div className="sectionTitle">
-              <h2>教学工具</h2>
-              <span>选择一项任务，开始创作</span>
-            </div>
-            <div className="cards">
-              {modes.map((mode, i) => (
-                <button
-                  key={mode}
-                  className={"card c" + i}
-                  onClick={() => open(i)}
-                >
-                  <Stationery id={i} />
-                  <h2>{mode}</h2>
-                  <p>{descriptions[i]}</p>
-                  <span>
-                    {["开始出卷", "开始备课", "开始复习", "开始启蒙"][i]}{" "}
-                    <ArrowRight size={18} />
-                  </span>
-                </button>
-              ))}
-            </div>
-            <div className="hint">
-              <Lightbulb size={18} />
-              首次使用请在系统设置中连接 AI
-              和搜索服务，也可以进入任一工具查看本地样例。
-              <button onClick={() => toggleSettings("ai")}>
-                去设置 <ArrowRight size={15} />
-              </button>
-            </div>
-          </>
+          <Home open={open} settings={() => toggleSettings("ai")} />
         ) : result ? (
           <Suspense fallback={<p>正在加载预览…</p>}>
             <Preview
