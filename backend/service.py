@@ -1,6 +1,6 @@
 from .early import early_prompt, check_early
 import asyncio, json, sqlite3, os
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
@@ -26,9 +26,12 @@ class Setting(BaseModel):
     key: str = ""
     clear: bool = False
     options: SearchOptions | None = None
+    profileId: int | None = None  # 0 creates a profile, omitted targets the active one.
+    label: str | None = None
 
 
-def config(name, change=None, save=False):
+@contextmanager
+def settings_db(write=False):
     # Windows should inherit directory access for the account running the app.
     # Python maps 0o700 to a private Windows ACL, which can lock out that account
     # when the directory was first created by an isolated setup process.
@@ -36,9 +39,112 @@ def config(name, change=None, save=False):
     with closing(sqlite3.connect(DB)) as db, db:
         if os.name != "nt":
             DB.chmod(0o600)
+        if write:
+            db.execute("BEGIN IMMEDIATE")
         db.execute(
             "CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY,url TEXT,model TEXT,key TEXT)"
         )
+        db.execute("""CREATE TABLE IF NOT EXISTS ai_profiles (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, label TEXT UNIQUE COLLATE NOCASE NOT NULL,
+            url TEXT NOT NULL, model TEXT NOT NULL, key TEXT NOT NULL, active INTEGER NOT NULL
+        )""")
+        if db.execute("SELECT 1 FROM settings WHERE name='ai'").fetchone():
+            # Move legacy credentials atomically, including on concurrent first loads.
+            db.execute("""INSERT INTO ai_profiles(label,url,model,key,active)
+                          SELECT '默认配置',url,model,key,1 FROM settings WHERE name='ai'""")
+            db.execute("DELETE FROM settings WHERE name='ai'")
+        yield db
+
+
+def credentials(change, url, key):
+    address = change.url.strip().rstrip("/")
+    if address:
+        try:
+            parsed = urlsplit(address)
+            if (
+                parsed.scheme not in ("http", "https")
+                or not parsed.hostname
+                or parsed.username is not None
+                or parsed.query
+                or parsed.fragment
+            ):
+                raise ValueError()
+            _ = parsed.port
+        except ValueError:
+            raise HTTPException(400, "请填写有效的 HTTP 或 HTTPS 接口地址")
+    secret = "" if change.clear else change.key.strip() or (key if address == url else "")
+    return address, change.model.strip(), secret
+
+
+def ai_config(db, change, save):
+    profile_id = change.profileId if change else None
+    query = "SELECT id,label,url,model,key FROM ai_profiles"
+    if profile_id is None:
+        row = db.execute(query + " WHERE active=1").fetchone()
+    else:
+        row = db.execute(query + " WHERE id=?", (profile_id,)).fetchone()
+    if profile_id and not row:
+        raise HTTPException(404, "该配置已删除，请重新打开设置")
+    current, label, url, model, key = row or (0, "默认配置", "", "", "")
+    if change and change.clear:
+        if not current:
+            raise HTTPException(400, "请先选择已保存的配置")
+        key = ""
+        if save:
+            db.execute("UPDATE ai_profiles SET key='' WHERE id=?", (current,))
+    elif change:
+        url, model, key = credentials(change, url, key)
+        if save:
+            if not url or not model:
+                raise HTTPException(400, "请填写 Base URL 和模型名称")
+            if change.label is not None:
+                label = change.label.strip()
+            if not 1 <= len(label) <= 32:
+                raise HTTPException(400, "配置名称请填写 1 至 32 个字符")
+            db.execute("UPDATE ai_profiles SET active=0 WHERE active=1")
+            try:
+                if current:
+                    db.execute("""UPDATE ai_profiles SET label=?,url=?,model=?,key=?,active=1
+                                  WHERE id=?""", (label, url, model, key, current))
+                else:
+                    db.execute("""INSERT INTO ai_profiles(label,url,model,key,active)
+                                  VALUES(?,?,?,?,1)""", (label, url, model, key))
+            except sqlite3.IntegrityError:
+                raise HTTPException(409, "配置名称已存在，请换一个名称")
+    return dict(url=url, model=model, key=key)
+
+
+def public_ai(db):
+    profiles = []
+    active = dict(profileId=0, label="默认配置", url="", model="", hasKey=False)
+    for i, label, url, model, has_key, selected in db.execute(
+        "SELECT id,label,url,model,key!='',active FROM ai_profiles ORDER BY id"
+    ):
+        profile = dict(profileId=i, label=label, url=url, model=model, hasKey=bool(has_key))
+        profiles.append(profile)
+        if selected:
+            active = profile
+    return {**active, "profiles": profiles}
+
+
+def manage_profile(profile_id, action):
+    with settings_db(write=True) as db:
+        row = db.execute("SELECT active FROM ai_profiles WHERE id=?", (profile_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "该配置已删除，请重新打开设置")
+        if action == "activate":
+            db.execute("UPDATE ai_profiles SET active=(id=?)", (profile_id,))
+        elif action == "delete":
+            if row[0]:
+                raise HTTPException(409, "请先启用其他配置，再删除此配置")
+            db.execute("DELETE FROM ai_profiles WHERE id=?", (profile_id,))
+        return public_ai(db)
+
+
+def config(name, change=None, save=False):
+    with settings_db(write=save) as db:
+        if name == "ai":
+            return ai_config(db, change, save)
         old = db.execute(
             "SELECT url,model,key FROM settings WHERE name=?", (name,)
         ).fetchone()
@@ -66,27 +172,7 @@ def config(name, change=None, save=False):
             options = prefs.model_dump()
         if change and not (name == "search" and options["provider"] == "openwebsearch"
                            and not change.clear):
-            address = change.url.strip().rstrip("/")
-            if address:
-                try:
-                    parsed = urlsplit(address)
-                    if (
-                        parsed.scheme not in ("http", "https")
-                        or not parsed.hostname
-                        or parsed.username
-                        or parsed.query
-                        or parsed.fragment
-                    ):
-                        raise ValueError()
-                    _ = parsed.port
-                except ValueError:
-                    raise HTTPException(400, "请填写有效的 HTTP 或 HTTPS 接口地址")
-            key = (
-                ""
-                if change.clear
-                else change.key.strip() or (key if address == url else "")
-            )
-            url, model = address, change.model.strip()
+            url, model, key = credentials(change, url, key)
             if save:
                 db.execute(
                     "INSERT OR REPLACE INTO settings VALUES(?,?,?,?)",
@@ -96,6 +182,9 @@ def config(name, change=None, save=False):
 
 
 def public(name):
+    if name == "ai":
+        with settings_db() as db:
+            return public_ai(db)
     cfg = config(name)
     cfg["hasKey"] = bool(cfg.pop("key"))
     return cfg

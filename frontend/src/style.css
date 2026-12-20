@@ -1,6 +1,18 @@
 * {
   box-sizing: border-box;
 }
+#root {
+  height: 100vh;
+  height: 100dvh;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+}
+main {
+  overflow: auto;
+  scrollbar-gutter: stable both-edges;
+  container-type: size;
+}
 body {
   background: #f6f9fc;
   color: #1d304c;
@@ -47,8 +59,8 @@ header {
   border-bottom: 1px solid #e5edf5;
 }
 .bar,
-main {
-  width: min(1120px, 91%);
+.page-content {
+  width: min(1120px, 91vw, 100%);
   margin: auto;
 }
 .bar,
@@ -152,7 +164,45 @@ nav .selected:after {
 .outline:hover {
   border-color: #91b8f4;
 }
-main {
+.settings-controls,
+.profile-picker {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+.settings-controls .ai-switch {
+  width: 138px;
+  height: 40px;
+  margin: 0;
+  padding: 0 9px;
+  font-size: 14px;
+  color: #285caa;
+  background-color: #f4f8ff;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+@media (max-width: 1150px) {
+  .ai-switch + .config {
+    padding: 9px;
+  }
+  .ai-switch + .config span {
+    display: none;
+  }
+}
+@media (max-width: 840px) {
+  .settings-controls .ai-switch {
+    width: min(29vw, 108px);
+    padding: 0 4px;
+    font-size: 13px;
+  }
+}
+@media (min-width: 761px) and (max-width: 840px) {
+  .bar:has(.ai-switch) nav {
+    gap: 9px;
+  }
+}
+.page-content {
   padding: 34px 0 50px;
 }
 .hero {
@@ -522,6 +572,30 @@ dialog small {
   display: block;
   margin: 10px 0;
 }
+.settings-dialog .profile-picker select {
+  margin: 0;
+  min-width: 0;
+  font-size: 14px;
+  padding: 8px 10px;
+  color: #285caa;
+  background-color: #f4f8ff;
+}
+.profile-picker button {
+  flex-shrink: 0;
+  gap: 4px;
+}
+.remove-profile {
+  width: 32px;
+  height: 38px;
+  color: #b73e39;
+}
+.settings-dialog .actions {
+  flex-wrap: wrap;
+}
+.settings-dialog small {
+  color: #627792;
+  margin: 6px 0 0;
+}
 dialog p[role] {
   min-height: 22px;
   color: #285caa;
@@ -538,7 +612,7 @@ dialog p[role] {
     transform: rotate(360deg);
   }
 }
-main:has(.preview-workspace) {
+.page-content:has(.preview-workspace) {
   width: min(1700px, 96%);
   padding-top: 20px;
 }
@@ -590,7 +664,7 @@ main:has(.preview-workspace) {
   .chat-panel {
     position: sticky;
     top: 16px;
-    max-height: calc(100vh - 32px);
+    max-height: calc(100cqh - 32px);
     overflow: auto;
   }
   .chat-collapsed {
@@ -609,7 +683,7 @@ main:has(.preview-workspace) {
   }
 }
 @media (max-width: 760px) {
-  main:has(.preview-workspace) {
+  .page-content:has(.preview-workspace) {
     width: 92%;
   }
   .preview-workspace {
@@ -783,7 +857,7 @@ a {
   .config {
     padding: 6px 10px;
   }
-  main {
+  .page-content {
     padding: 19px 0;
   }
   .hero {

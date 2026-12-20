@@ -1,7 +1,7 @@
 import { EarlyFields, earlyInitial, formats } from "./Early";
 import { ExamPlan, recommended, planError, type Part } from "./ExamPlan";
 import { createRoot } from "react-dom/client";
-import { useState, useRef, useEffect, lazy, Suspense } from "react";
+import { useState, useRef, useEffect, useLayoutEffect, lazy, Suspense } from "react";
 import {
   BrowserRouter,
   Link,
@@ -36,7 +36,7 @@ import {
   type Result,
 } from "./data";
 import { custom, editions, recommendation, shenzhen } from "./editions";
-import { Settings } from "./Settings";
+import { AIProfileSwitch, Settings } from "./Settings";
 import { Products } from "./Products";
 import { Progress, generateStream, type Step } from "./Progress";
 import { pages, readRoute } from "./routes";
@@ -64,6 +64,18 @@ function Select({
         ))}
       </select>
     </label>
+  );
+}
+function PageContent({ children }: { children: React.ReactNode }) {
+  const { pathname } = useLocation();
+  const mainRef = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    mainRef.current?.scrollTo(0, 0);
+  }, [pathname]);
+  return (
+    <main ref={mainRef}>
+      <div className="page-content">{children}</div>
+    </main>
   );
 }
 function App() {
@@ -123,7 +135,6 @@ function App() {
   useEffect(() => {
     request.current?.abort();
     fail("");
-    window.scrollTo(0, 0);
   }, [location.pathname]);
   useEffect(() => {
     document.title = location.pathname === "/products" ? "商品工坊 · 拾光教研" :
@@ -274,13 +285,16 @@ function App() {
             <NavLink to="/products" aria-disabled={busy} className={({ isActive }) => isActive ? "selected" : ""}
               onClick={e => { if (busy) e.preventDefault(); }}>商品工坊</NavLink>
           </nav>
-          <button className="config" onClick={() => toggleSettings("ai")}>
-            <Settings2 size={18} />
-            系统设置
-          </button>
+          <div className="settings-controls">
+            <AIProfileSwitch disabled={busy} open={!!settings} />
+            <button className="config" aria-label="系统设置" title="系统设置" onClick={() => toggleSettings("ai")}>
+              <Settings2 size={18} />
+              <span>系统设置</span>
+            </button>
+          </div>
         </div>
       </header>
-      <main>
+      <PageContent>
         {location.pathname === "/products" ? <Products /> : !route ? (
           <section className="panel">
             <h2>页面不存在</h2>
@@ -624,7 +638,7 @@ function App() {
             </div>
           </>
         )}
-      </main>
+      </PageContent>
       {(settings === "ai" || settings === "search") && (
         <Settings tab={settings} changeTab={toggleSettings} close={() => toggleSettings()} />
       )}

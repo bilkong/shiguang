@@ -1,8 +1,60 @@
 import { useState, useEffect, useRef } from "react";
-import { X, Check, LoaderCircle } from "lucide-react";
+import { X, Check, LoaderCircle, Plus, Trash2 } from "lucide-react";
 import { api } from "./data";
 const blank = { url: "", model: "", hasKey: false };
-type Config = typeof blank;
+type Config = typeof blank & { profileId?: number; label?: string };
+type Profile = Required<Config>;
+type AISettings = Profile & { profiles: Profile[] };
+const initialAI: AISettings = { ...blank, profileId: 0, label: "默认配置", profiles: [] };
+
+export function AIProfileSwitch({ disabled, open }: { disabled: boolean; open: boolean }) {
+  const [ai, setAI] = useState(initialAI);
+  const [switching, setSwitching] = useState(false);
+  useEffect(() => {
+    if (open || switching) return;
+    const controller = new AbortController();
+    async function refresh() {
+      try {
+        const data = await (await api("settings", undefined, controller.signal)).json();
+        if (!controller.signal.aborted) setAI(data.ai);
+      } catch {
+        if (!controller.signal.aborted) setAI(initialAI);
+      }
+    }
+    refresh();
+    window.addEventListener("focus", refresh);
+    return () => {
+      controller.abort();
+      window.removeEventListener("focus", refresh);
+    };
+  }, [open, switching]);
+  if (!ai.profiles || ai.profiles.length < 2) return null;
+  async function activate(id: number) {
+    setSwitching(true);
+    try {
+      const response = await api(`settings/ai/${id}/activate`, {});
+      setAI(await response.json());
+    } catch (error) {
+      window.alert("切换失败，" + (error as Error).message);
+    } finally {
+      setSwitching(false);
+    }
+  }
+  return (
+    <select
+      className="ai-switch"
+      aria-label="切换 AI 配置"
+      title={`当前 AI 配置 · ${ai.label}（${ai.model}）`}
+      value={ai.profileId}
+      disabled={disabled || switching}
+      onChange={e => activate(Number(e.target.value))}
+    >
+      {ai.profiles.map(p => (
+        <option key={p.profileId} value={p.profileId}>AI · {p.label}</option>
+      ))}
+    </select>
+  );
+}
 const defaults = {
   provider: "tavily", engines: ["baidu", "bing"], limit: 5, fallback: false,
 };
@@ -20,8 +72,8 @@ export function Settings({ close, tab, changeTab }: {
   const name = tab;
   const [options, setOptions] = useState(defaults);
   const local = tab === "search" && options.provider === "openwebsearch";
-  const [saved, setSaved] = useState({ ai: blank, search: blank }),
-    [form, setForm] = useState(blank);
+  const [saved, setSaved] = useState({ ai: initialAI, search: blank }),
+    [form, setForm] = useState<Config>(blank);
   const [key, setKey] = useState(""),
     [notice, message] = useState(""),
     [busy, setBusy] = useState(false),
@@ -60,31 +112,59 @@ export function Settings({ close, tab, changeTab }: {
       controller.abort();
     };
   }, [attempt, tab]);
-  const ai = name === "ai",
-    changed = form.url.trim().replace(/\/+$/, "") !== saved[name].url;
-  async function run(action: string) {
+  const ai = name === "ai";
+  const profiles = saved.ai.profiles ?? [];
+  const selected = profiles.find(p => p.profileId === form.profileId);
+  const original = ai ? selected ?? (profiles.length ? blank : saved.ai) : saved.search;
+  const changed = form.url.trim().replace(/\/+$/, "") !== original.url;
+  const inactive = ai && form.profileId !== saved.ai.profileId;
+  function editProfile(id: number) {
+    const dirty = key || form.url !== original.url || form.model !== original.model ||
+      form.label !== (selected?.label ?? "");
+    if (dirty && !window.confirm("放弃当前未保存的修改？")) return;
+    setForm(profiles.find(p => p.profileId === id) ?? { ...blank, profileId: 0, label: "" });
+    setKey("");
+    message("");
+  }
+  async function run(action: "clear" | "test" | "save" | "delete") {
+    if (action === "delete" && !window.confirm(`删除「${selected?.label}」及其本机密钥？`)) return;
+    if (action === "clear" && ai && !window.confirm(`清除「${selected?.label}」的本机密钥？`)) return;
     setBusy(true);
     message("");
     try {
       const clear = action === "clear";
-      const r = await api(action === "test" ? "test" : "settings", {
-        name,
-        ...(clear ? saved[name] : form),
-        key: local ? "" : key,
-        options: ai ? undefined : options,
-        clear,
-      });
+      const source = clear ? original : form;
+      const r = action === "delete"
+        ? await api(`settings/ai/${form.profileId}/delete`, {})
+        : await api(action === "test" ? "test" : "settings", {
+            name,
+            url: source.url,
+            model: source.model,
+            profileId: ai ? form.profileId : undefined,
+            label: ai ? form.label : undefined,
+            key: local || clear ? "" : key,
+            options: ai ? undefined : options,
+            clear,
+          });
       if (action === "test") {
         const response = await r.json();
         message(ai ? "连接成功" : `连接成功，找到 ${response.count} 条资料`);
       }
       else {
-        const data: Config & typeof defaults = await r.json();
-        if (!ai) setOptions(optionsOf(data));
-        setSaved({ ...saved, [name]: data });
-        setForm(data);
+        if (ai) {
+          const data: AISettings = await r.json();
+          setSaved({ ...saved, ai: data });
+          const edited = data.profiles?.find(p => p.profileId === form.profileId);
+          setForm(clear && edited ? edited : data);
+        } else {
+          const data: Config & typeof defaults = await r.json();
+          setOptions(optionsOf(data));
+          setSaved({ ...saved, search: data });
+          setForm(data);
+        }
         setKey("");
-        message(clear ? "已清除保存的密钥" : "配置已保存");
+        message(clear ? "已清除保存的密钥" : action === "delete" ? "已删除配置" :
+          inactive ? "配置已保存并启用" : "配置已保存");
       }
     } catch (e) {
       message((e as Error).message);
@@ -93,7 +173,7 @@ export function Settings({ close, tab, changeTab }: {
     }
   }
   return (
-    <dialog ref={ref} onCancel={close}>
+    <dialog ref={ref} onCancel={close} className="settings-dialog">
       <div className="between">
         <h2>系统设置</h2>
         <button onClick={close} aria-label="关闭">
@@ -127,11 +207,41 @@ export function Settings({ close, tab, changeTab }: {
             </button>
           ))}
         </div>
-        <p>
-          {ai
-            ? "支持 OpenAI Chat Completions 兼容接口，地址填到 /v1 或供应商指定的基础路径。"
-            : "联网时会向所选服务发送年级、学科、教材、范围和资料类型。"}
-        </p>
+        {ai ? (
+          <>
+            {!saved.ai.profiles && <p role="alert">请重启拾光教研服务，以启用多配置功能。</p>}
+            {profiles.length > 0 && (
+              <div className="profile-picker">
+                <select aria-label="管理 AI 配置" value={form.profileId ?? 0}
+                  onChange={e => editProfile(Number(e.target.value))}>
+                  {!form.profileId && <option value={0}>新配置</option>}
+                  {profiles.map(p => (
+                    <option key={p.profileId} value={p.profileId}>
+                      {p.label}{p.profileId === saved.ai.profileId ? " · 使用中" : ""}
+                    </option>
+                  ))}
+                </select>
+                <button className="outline" disabled={!selected} onClick={() => editProfile(0)}>
+                  <Plus size={16} />新增
+                </button>
+                {inactive && selected && (
+                  <button className="remove-profile" aria-label="删除配置" title="删除配置"
+                    onClick={() => run("delete")}><Trash2 size={17} /></button>
+                )}
+              </div>
+            )}
+            <div className="fields">
+              <label>配置名称
+                <input value={form.label ?? ""} placeholder="例如：日常出卷" maxLength={32}
+                  onChange={e => { setForm({ ...form, label: e.target.value }); message(""); }} />
+              </label>
+              <label>模型名称
+                <input value={form.model} placeholder="服务商提供的模型 ID"
+                  onChange={e => { setForm({ ...form, model: e.target.value }); message(""); }} />
+              </label>
+            </div>
+          </>
+        ) : <p>联网时会向所选服务发送年级、学科、教材、范围和资料类型。</p>}
         {!ai && (
           <>
             <div className="fields">
@@ -195,16 +305,7 @@ export function Settings({ close, tab, changeTab }: {
             }}
           />
         </label>}
-        {ai && (
-          <label>
-            模型名称
-            <input
-              value={form.model}
-              placeholder="填写服务商提供的模型 ID"
-              onChange={(e) => setForm({ ...form, model: e.target.value })}
-            />
-          </label>
-        )}
+        {ai && <small>兼容 OpenAI Chat Completions，地址填到 /v1 或服务商指定的基础路径。</small>}
         {!local && <label>
           API Key
           <input
@@ -212,11 +313,11 @@ export function Settings({ close, tab, changeTab }: {
             autoComplete="new-password"
             value={key}
             placeholder={
-              saved[name].hasKey && !changed
+              original.hasKey && !changed
                 ? "已保存，留空保留原密钥"
                 : "按接口需要填写"
             }
-            onChange={(e) => setKey(e.target.value)}
+            onChange={(e) => { setKey(e.target.value); message(""); }}
           />
         </label>}
         {!local && <small>密钥仅存于本机数据库。更换地址后需重新填写。</small>}
@@ -233,7 +334,7 @@ export function Settings({ close, tab, changeTab }: {
         <div className="actions">
           {!local && <button
             className="clear"
-            disabled={!saved[name].hasKey}
+            disabled={!original.hasKey}
             onClick={() => run("clear")}
           >
             清除密钥
@@ -243,7 +344,7 @@ export function Settings({ close, tab, changeTab }: {
           </button>
           <button className="primary" onClick={() => run("save")}>
             <Check size={16} />
-            保存配置
+            {inactive ? "保存并启用" : "保存配置"}
           </button>
         </div>
       </fieldset>

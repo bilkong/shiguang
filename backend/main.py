@@ -1,12 +1,13 @@
 from .progress import progress_response
 from functools import lru_cache
+from typing import Literal
 from fastapi import FastAPI, HTTPException, Response, Request
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from playwright.sync_api import Error
 from .models import EarlyRequest, RequestData, Render
-from .service import config, public, Setting, generate, invoke, ROOT
+from .service import config, public, manage_profile, Setting, generate, invoke, ROOT
 from .documents import pdf, word, images, LOCK
 from .revision import revise
 from .delivery import router as delivery_router
@@ -39,6 +40,11 @@ def settings():
 def save(setting: Setting):
     config(setting.name, setting, True)
     return public(setting.name)
+
+
+@app.post("/api/settings/ai/{profile_id}/{action}")
+def update_profile(profile_id: int, action: Literal["activate", "delete"]):
+    return manage_profile(profile_id, action)
 
 
 @app.post("/api/test")

@@ -149,6 +149,7 @@ export function Workshop({
     [error, fail] = useState("");
   const importer = useRef<HTMLInputElement>(null);
   const [draft, change] = useState<Doc>();
+  const draftRef = useRef<HTMLFieldSetElement>(null);
   type Proposal = {
     files: Doc[];
     audience: string;
@@ -677,7 +678,7 @@ export function Workshop({
             </div>
           )}
           {draft && (
-            <fieldset className="fileDraft" disabled={busy}>
+            <fieldset ref={draftRef} className="fileDraft" disabled={busy}>
               <label>
                 文件名称
                 <input
@@ -951,7 +952,9 @@ export function Workshop({
                     <button
                       onClick={() => {
                         change(f);
-                        window.scrollTo({ top: 180, behavior: "smooth" });
+                        requestAnimationFrame(() =>
+                          draftRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }),
+                        );
                       }}
                     >
                       设置

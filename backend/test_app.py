@@ -1,4 +1,5 @@
 import json
+import sqlite3
 import unittest, tempfile, io, zipfile
 from unittest.mock import patch, AsyncMock
 from pathlib import Path
@@ -156,6 +157,59 @@ class Tests(unittest.TestCase):
         self.assertNotIn("secret", self.c.get("/api/settings").text)
         cfg.update(url="https://example.org/v1", key="")
         self.assertFalse(self.c.post("/api/settings", json=cfg).json()["hasKey"])
+
+    def test_ai_profiles(self):
+        url = "https://example.com/v1"
+        db = sqlite3.connect(service.DB)
+        with db:
+            db.execute("CREATE TABLE settings(name TEXT PRIMARY KEY,url TEXT,model TEXT,key TEXT)")
+            db.execute("INSERT INTO settings VALUES('ai',?,'first','legacy-secret')", (url,))
+        db.close()
+
+        def post(path, data=None, status=200):
+            response = self.c.post("/api/" + path, json=data or {})
+            self.assertEqual(response.status_code, status, response.text)
+            self.assertNotIn("secret", response.text)
+            return response.json()
+
+        first = self.c.get("/api/settings").json()["ai"]
+        self.assertEqual(len(first["profiles"]), 1)
+        self.assertEqual(first["label"], "默认配置")
+        self.assertTrue(first["hasKey"])
+        a = first["profileId"]
+        second = dict(name="ai", profileId=0, url=url, model="second", label="备用")
+        with patch("backend.main.invoke", AsyncMock(return_value="OK")) as invoke:
+            post("test", second)
+            self.assertEqual(invoke.await_args.args[0]["key"], "")
+            self.assertEqual(service.config("ai")["key"], "legacy-secret")
+            saved = post("settings", dict(second, key="second-secret"))
+            b = saved["profileId"]
+            self.assertNotEqual(a, b)
+            self.assertEqual(len(saved["profiles"]), 2)
+            post("test", dict(second, profileId=a, model="first"))
+            self.assertEqual(invoke.await_args.args[0]["key"], "legacy-secret")
+            post("test", dict(second, profileId=b, url="https://other.example/v1"))
+            self.assertEqual(invoke.await_args.args[0]["key"], "")
+        self.assertEqual(service.config("ai")["key"], "second-secret")
+        post("settings", second, 409)
+        self.assertEqual(service.config("ai")["model"], "second")
+        post("settings/ai/%d/activate" % a)
+        self.assertEqual(service.config("ai")["key"], "legacy-secret")
+        other = dict(second, profileId=b, url="https://other.example/v1")
+        self.assertFalse(post("settings", other)["hasKey"])
+        post("settings", dict(other, key="other-secret"))
+        post("settings/ai/%d/activate" % a)
+        post("settings/ai/%d/activate" % b)
+        self.assertEqual(service.config("ai"), dict(url=other["url"], model="second", key="other-secret"))
+        cleared = post("settings", dict(second, profileId=a, clear=True))
+        self.assertEqual(cleared["profileId"], b)
+        self.assertFalse(cleared["profiles"][0]["hasKey"])
+        self.assertEqual(service.config("ai")["key"], "other-secret")
+        post("settings/ai/%d/delete" % b, status=409)
+        self.assertEqual(len(post("settings/ai/%d/delete" % a)["profiles"]), 1)
+        post("settings/ai/%d/activate" % a, status=404)
+        post("settings", dict(second, profileId=a), 404)
+        self.assertNotIn("secret", self.c.get("/api/settings").text)
 
     def test_search_options(self):
         import asyncio
