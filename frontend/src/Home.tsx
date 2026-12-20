@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { ArrowRight, ChevronRight, Layers, Lightbulb, ListChecks, Plus } from 'lucide-react';
-import { Landscape, Stationery } from './Art';
+import { ToolIcon } from "./TeachingMenu";
+import { Landscape } from './Art';
 import { api, modes } from './data';
 import type { Product } from './Products';
 import { useJobs } from './Tasks';
@@ -12,6 +13,7 @@ const tools = [
   ['设计教学目标、课堂活动和板书', '开始备课'],
   ['梳理考点，制作单元或期末复习资料', '开始复习'],
   ['用图卡、故事和游戏设计亲子活动', '开始启蒙'],
+  ['安排课次，制作发给家长的课程海报', '规划课程'],
 ];
 const states = { running:'制作中', queued:'排队中', paused:'已暂停', pausing:'暂停中', failed:'制作异常', done:'制作完成', cancelled:'已取消' };
 type Item = Pick<Product, 'id' | 'title'>;
@@ -38,6 +40,7 @@ function QueueSummary() {
 }
 
 export function Home({open,settings}:{open:(i:number)=>void; settings:()=>void}) {
+  const navigate=useNavigate();
   const {jobs,offline} = useJobs();
   const [items,set] = useState<Item[]>();
   const [error,fail] = useState(false);
@@ -59,8 +62,8 @@ export function Home({open,settings}:{open:(i:number)=>void; settings:()=>void})
       <QueueSummary/>
     </div>
     <section><div className="deskRow"><h2>教学工具</h2><button onClick={settings}><Lightbulb size={16}/>配置 AI 与搜索服务</button></div>
-      <div className="deskTools">{modes.map((name,i)=><button key={name} className={'deskTool tone'+i} onClick={()=>open(i)}>
-        <Stationery id={i}/><strong>{name}</strong><span>{tools[i][0]}</span><b>{tools[i][1]} <ArrowRight size={15}/></b>
+      <div className="deskTools">{[...modes,'课程规划'].map((name,i)=><button key={name} className={'deskTool tone'+i} onClick={()=>i===4?navigate("/courses"):open(i)}>
+        <ToolIcon i={i}/><strong>{name}</strong><span>{tools[i][0]}</span><b>{tools[i][1]} <ArrowRight size={15}/></b>
       </button>)}</div>
     </section>
     <section><div className="deskRow"><h2>最近创建的商品</h2><Link to="/products">全部商品 <ArrowRight size={15}/></Link></div>

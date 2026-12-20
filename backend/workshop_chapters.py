@@ -31,6 +31,8 @@ class Outline(BaseModel):
 
 
 def long_form(f):
+    if f.lessonMinutes:
+        return False
     if f.kind not in ('exercise', 'document'):
         return False
     if f.chapters or f.lengthMode == 'chapters':
@@ -49,6 +51,8 @@ def characters(sections):
 
 
 def budget(f):
+    if f.lessonMinutes:
+        return {90:1600,105:1900,120:2200}[f.lessonMinutes]
     if not f.chapters:
         return SHORT
     remaining = len(f.chapters) - len(f.partial)
@@ -60,6 +64,8 @@ def budget(f):
 def instructions(f):
     limit = budget(f)
     prompt = f'\n本次正文、篇名、题目、表格、答案与解析合计最多{limit}字符，建议控制在{limit*3//4}字符内。保证完整，不凑篇幅。'
+    if f.lessonMinutes:
+        prompt += f"本课仅{f.lessonMinutes}分钟。只围绕一个技能，最多一篇短文或一个示例，最多3节（示范、随堂练习、回顾），全稿合计最多{f.lessonMinutes//30}条 items，每条只设一个任务。为互动、讲评和休息留足时间。不要扩展作业、整卷或额外章节。"
     if not f.chapters:
         return prompt, {}
     i = len(f.partial)
@@ -77,6 +83,8 @@ def validate(f, sections):
         if any(s.items == sections[0].items and s.passage == sections[0].passage for s in f.partial):
             raise HTTPException(422, '与已保存章节重复，请重试当前章。')
     size, limit = characters(sections), budget(f)
+    if f.lessonMinutes and (size>limit or len(sections)>3 or sum(len(s.items) for s in sections)>f.lessonMinutes//30):
+        raise HTTPException(422,f'超出{f.lessonMinutes}分钟课堂容量，请精简后重试（最多{limit}字符、3节、{f.lessonMinutes//30}条）。')
     if size > limit:
         advice = '请重试当前章。' if f.chapters else '请在设置中改用按章制作。'
         raise HTTPException(422, f'本次生成{size}字符，超过{limit}字符上限。{advice}')

@@ -59,6 +59,7 @@ type Doc = {
   approved: boolean;
   error: string;
   previous: Source | null;
+  lessonMinutes?: number;
   lengthMode?: "auto" | "short" | "chapters";
   chapters?: {title:string; focus:string}[];
   partial?: { heading: string }[];
@@ -767,7 +768,7 @@ export function Workshop({
                   </select>
                 </label>
               </div>
-              {(["document", "exercise"].includes(draft.kind)) && (
+              {draft.lessonMinutes ? <small>精简课堂讲义 · {draft.lessonMinutes} 分钟 · 最多 3 节、{Math.floor(draft.lessonMinutes/30)} 条</small> : (["document", "exercise"].includes(draft.kind)) && (
                 <label>内容篇幅
                   <select value={draft.lengthMode ?? "auto"} onChange={e =>
                     change({ ...draft, lengthMode: e.target.value as Doc["lengthMode"] })}>

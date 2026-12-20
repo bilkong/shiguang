@@ -70,6 +70,7 @@ class File(BaseModel):
     approved: bool = False
     error: str = ""
     previous: Render | None = None
+    lessonMinutes: Literal[90,105,120] | None = None
     lengthMode: Literal["auto", "short", "chapters"] = "auto"
     chapters: list[chapter_rules.Chapter] = Field(default_factory=list, max_length=6)
     partial: list[Section] = Field(default_factory=list)
@@ -511,7 +512,7 @@ kind 可选 document(讲解、范例等)、exercise(带答案的练习原稿)、
 
 
 def day_range(f):
-    if f.kind != "exercise":
+    if f.lessonMinutes or f.kind != "exercise":
         return None
     for text in [f.name, f.instruction]:
         match = re.search(r"(?:第\s*)?(\d{1,3})\s*天?\s*[-~～至—–－到]\s*第?\s*(\d{1,3})\s*天", text)
