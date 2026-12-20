@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Plus, Download, Trash2 } from "lucide-react";
 import { api } from "./data";
+import { paintSeries, series } from "./posterSeries";
 import { coverDefaults, drawCover } from "./cover";
 import type { Product } from "./Products";
 import { available, download, type Space, type Poster } from "./Workshop";
@@ -17,10 +18,17 @@ async function draw(
   p: Poster,
   showLogo: boolean,
   main: boolean,
+  files: Space["files"],
 ) {
+  const names = files.map(f => f.name);
   const c = canvas.getContext("2d")!;
   c.resetTransform();
   c.textAlign = "left";
+  const custom = p.style && p.style !== "classic";
+  if (p.catalog || (custom && main)) {
+    paintSeries(c, { ...p, badge: p.badge ?? coverDefaults(item.title).badge }, showLogo, names, main);
+    return;
+  }
   if (main) {
     const defaults = coverDefaults(item.title);
     drawCover(
@@ -31,57 +39,63 @@ async function draw(
     return;
   }
   const [bg, ink, accent, sun] = palettes[p.theme];
-  c.fillStyle = bg;
-  c.fillRect(0, 0, 1080, 1440);
-  function dot(x: number, y: number, r: number, color: string) {
-    c.beginPath();
-    c.arc(x, y, r, 0, 2 * Math.PI);
-    c.fillStyle = color;
-    c.fill();
+  let y: number;
+  if (custom) {
+    y = paintSeries(c, p, showLogo, names, false);
+    c.textAlign = "center";
+  } else {
+    c.fillStyle = bg;
+    c.fillRect(0, 0, 1080, 1440);
+    function dot(x: number, y: number, r: number, color: string) {
+      c.beginPath();
+      c.arc(x, y, r, 0, 2 * Math.PI);
+      c.fillStyle = color;
+      c.fill();
+    }
+    dot(1030, 42, 204, sun);
+    dot(1040, 44, 151, bg);
+    dot(0, 1420, 185, accent);
+    c.fillStyle = ink;
+    c.font = "bold 34px Microsoft YaHei";
+    if (showLogo) c.fillText("拾 光 教 研", 70, 95);
+    c.textAlign = "center";
+    function lines(
+      text: string,
+      top: number,
+      max: number,
+      sz: number,
+      bold: boolean,
+    ) {
+      let rows: string[] = [];
+      do {
+        c.font = (bold ? "bold " : "") + sz + "px Microsoft YaHei";
+        rows = [""];
+        for (const char of text) {
+          if (
+            char === "\n" ||
+            c.measureText(rows[rows.length - 1] + char).width > 945
+          )
+            rows.push("");
+          if (char !== "\n") rows[rows.length - 1] += char;
+        }
+        if (rows.length <= max) break;
+        sz -= 2;
+      } while (sz >= 22);
+      if (rows.length > max) throw Error("标题或副标题太长，请缩短后再生成。");
+      rows.forEach((v, i) => c.fillText(v, 540, top + sz * (i + 1) * 1.16));
+      return top + sz * rows.length * 1.16;
+    }
+    c.fillStyle = ink;
+    const bottom = lines(
+      p.title,
+      p.takes.length ? (showLogo ? 140 : 84) : 395,
+      3,
+      83,
+      true,
+    );
+    c.fillStyle = accent;
+    y = lines(p.subtitle, bottom + 20, 3, 40, false) + 65;
   }
-  dot(1030, 42, 204, sun);
-  dot(1040, 44, 151, bg);
-  dot(0, 1420, 185, accent);
-  c.fillStyle = ink;
-  c.font = "bold 34px Microsoft YaHei";
-  if (showLogo) c.fillText("拾 光 教 研", 70, 95);
-  c.textAlign = "center";
-  function lines(
-    text: string,
-    top: number,
-    max: number,
-    sz: number,
-    bold: boolean,
-  ) {
-    let rows: string[] = [];
-    do {
-      c.font = (bold ? "bold " : "") + sz + "px Microsoft YaHei";
-      rows = [""];
-      for (const char of text) {
-        if (
-          char === "\n" ||
-          c.measureText(rows[rows.length - 1] + char).width > 945
-        )
-          rows.push("");
-        if (char !== "\n") rows[rows.length - 1] += char;
-      }
-      if (rows.length <= max) break;
-      sz -= 2;
-    } while (sz >= 22);
-    if (rows.length > max) throw Error("标题或副标题太长，请缩短后再生成。");
-    rows.forEach((v, i) => c.fillText(v, 540, top + sz * (i + 1) * 1.16));
-    return top + sz * rows.length * 1.16;
-  }
-  c.fillStyle = ink;
-  const bottom = lines(
-    p.title,
-    p.takes.length ? (showLogo ? 140 : 84) : 395,
-    3,
-    83,
-    true,
-  );
-  c.fillStyle = accent;
-  const y = lines(p.subtitle, bottom + 20, 3, 40, false) + 65;
   const n = p.takes.length;
   for (const [i, t] of p.takes.entries()) {
     const blob = await (
@@ -92,7 +106,7 @@ async function draw(
       rows = Math.ceil(n / cols),
       w = 972 / cols,
       h = (1340 - y) / rows;
-    const scale = Math.min((w - 34) / image.width, (h - 40) / image.height);
+    const scale = Math.min((w - 34) / image.width, (h - (custom ? 80 : 40)) / image.height);
     const dw = image.width * scale,
       dh = image.height * scale;
     c.save();
@@ -100,12 +114,23 @@ async function draw(
       n === 3 && i === 2 ? 540 : 54 + ((i % cols) + 0.5) * w,
       y + (Math.floor(i / cols) + 0.5) * h,
     );
-    c.rotate(n === 2 ? (i ? 0.044 : -0.044) : 0);
+    if (custom) {
+      const file = files.find(f => f.id === t.file);
+      c.fillStyle = ink;
+      c.font = `bold ${n === 1 ? 31 : 24}px "PingFang SC", "Microsoft YaHei", sans-serif`;
+      c.fillText(`${file?.name ?? "资料"} · 第${t.page}页`, 0, dh/2 + 18, w-32);
+      c.translate(0,-21);
+    } else if (n === 2) c.rotate(i ? 0.044 : -0.044);
     c.shadowColor = "#20385f35";
     c.shadowBlur = 28;
     c.shadowOffsetY = 15;
     c.drawImage(image, -dw / 2, -dh / 2, dw, dh);
     image.close();
+    c.shadowColor = "transparent";
+    if (p.style === "journal") {
+      c.fillStyle = "#ffda4599";
+      c.fillRect(-dw*.16, -dh/2-9, dw*.32, 18);
+    }
     if (p.watermark) {
       c.rotate(-0.38);
       c.fillStyle = "#27406635";
@@ -114,6 +139,7 @@ async function draw(
     }
     c.restore();
   }
+  if (custom) return;
   c.fillStyle = ink;
   c.font = "bold 28px Microsoft YaHei";
   c.fillText(
@@ -138,6 +164,8 @@ export function Promotion({
   const files = space.files.filter(
     (f) => available(space, f) && f.imported !== "docx",
   );
+  const listed = space.files.filter(f => available(space, f));
+  const [preferred, prefer] = useState("");
   const [at, index] = useState(0),
     [error, fail] = useState(""),
     [ready, loaded] = useState(false);
@@ -155,6 +183,7 @@ export function Promotion({
         const result = await (
           await api("workshop/task", {
             action: "images",
+            posterStyle: preferred || null,
             key: item.id,
             version: space.version,
           })
@@ -168,7 +197,7 @@ export function Promotion({
       temp.width = 1080;
       temp.height = 1440;
       for (const [i, poster] of posters.entries()) {
-        await draw(temp, item, poster, space.showLogo, i === 0);
+        await draw(temp, item, poster, space.showLogo, i === 0, listed);
         images.push(temp.toDataURL().split(",")[1]);
       }
       download(
@@ -187,11 +216,24 @@ export function Promotion({
   const posters = space.posters,
     p = posters[at];
   const defaults = coverDefaults(item.title);
-  const label = (i: number) => (i === 0 ? "主图" : "附图 " + i);
+  const hasCatalog = posters.some(x => x.catalog);
+  const label = (i: number) => i === 0 ? "主图" : posters[i].catalog ? "目录图" :
+    `附图 ${i} · ${["文字", "精读", "对照", "多页", "多页"][posters[i].takes.length]}`;
+  function catalog(base: Poster): Poster {
+    return { title: "资料目录", subtitle: "", theme: base.theme, style: base.style,
+      takes: [], watermark: false, catalog: true };
+  }
+  function insertCatalog() {
+    replace([posters[0], catalog(posters[0]), ...posters.slice(1)]);
+    index(1);
+  }
   function move(to: number) {
     const next = posters.slice();
-    next.splice(at, 1);
-    next.splice(to, 0, p);
+    if (to === 0 && hasCatalog) [next[0], next[at]] = [p, next[0]];
+    else {
+      next.splice(at, 1);
+      next.splice(to, 0, p);
+    }
     loaded(false);
     replace(next);
     index(to);
@@ -203,16 +245,12 @@ export function Promotion({
     replace(posters.map((x, i) => (i === at ? { ...x, ...patch } : x)));
   }
   function add() {
-    replace([
-      ...posters,
-      {
-        title: item.title,
-        subtitle: space.brief.audience,
-        theme: "blue",
-        watermark: true,
-        takes: files.slice(0, 2).map((f) => ({ file: f.id, page: 1 })),
-      },
-    ]);
+    const next: Poster = {
+      title: item.title, subtitle: space.brief.audience, theme: posters[0]?.theme ?? "blue",
+      style: posters[0]?.style ?? (preferred as Poster["style"] || "journal"),
+      watermark: true, takes: posters.length ? files.slice(0, 2).map(f => ({ file: f.id, page: 1 })) : [],
+    };
+    replace(posters.length ? [...posters, next] : [next, catalog(next)]);
     index(posters.length);
   }
   useEffect(() => {
@@ -225,7 +263,7 @@ export function Promotion({
         const temp = document.createElement("canvas");
         temp.width = 1080;
         temp.height = 1440;
-        await draw(temp, item, p, space.showLogo, at === 0);
+        await draw(temp, item, p, space.showLogo, at === 0, listed);
         if (live) {
           canvas.current!.getContext("2d")!.drawImage(temp, 0, 0);
           loaded(true);
@@ -238,7 +276,7 @@ export function Promotion({
       live = false;
       clearTimeout(timer);
     };
-  }, [p, item.id, item.title, space.showLogo, at]);
+  }, [p, item.id, item.title, space.showLogo, at, space.files]);
   return (
     <section className="panel">
       <fieldset disabled={busy || generating}>
@@ -253,7 +291,15 @@ export function Promotion({
             {posters.length ? "添加附图" : "创建主图"}
           </button>
         </div>
-        <p>首张为课本封面，附图可展示最多四页真实资料。导出顺序与下方一致。</p>
+        <p>主图展示主题，第一张附图为资料目录。后续附图可选单页精读、双页对照或多页展示。</p>
+        <label>AI 规划风格
+          <select value={preferred} onChange={e => prefer(e.target.value)}>
+            <option value="">根据资料自动搭配</option>
+            {Object.entries(series).map(([v,name]) => <option value={v} key={v}>{name}</option>)}
+          </select>
+        </label>
+        {!!posters.length && !hasCatalog && <button className="outline" disabled={posters.length>=9}
+          onClick={insertCatalog}>插入目录图{posters.length>=9 && "（请先腾出一个位置）"}</button>}
         <label className="logoSetting">
           <input
             type="checkbox"
@@ -348,6 +394,13 @@ export function Promotion({
                   />
                 </label>
                 <label>
+                  设计风格
+                  <select value={p.style ?? "classic"} onChange={e => update({ style: e.target.value as Poster["style"] })}>
+                    {Object.entries(series).map(([v,name]) => <option value={v} key={v}>{name}</option>)}
+                  </select>
+                </label>
+                <button className="outline" onClick={() => replace(posters.map(x => ({...x, style:p.style, theme:p.theme})))}>全套使用此风格与配色</button>
+                <label>
                   配色
                   <select
                     value={p.theme}
@@ -362,7 +415,7 @@ export function Promotion({
                 </label>
                 {at === 0 ? (
                   <>
-                    <label>
+                    {(!p.style || p.style === "classic") && <label>
                       封面插画
                       <select
                         value={p.art ?? defaults.art}
@@ -373,7 +426,7 @@ export function Promotion({
                         <option value="fox">小狐狸读书</option>
                         <option value="sunrise">书页山川</option>
                       </select>
-                    </label>
+                    </label>}
                     <label>
                       年龄或年级标识
                       <input
@@ -387,13 +440,15 @@ export function Promotion({
                       主图只展示封面。切换为附图后，可继续编辑之前选取的内页。
                     </p>
                   </>
+                ) : p.catalog ? (
+                  <p>按资料制作中的顺序自动列出 {listed.length} 份可用文件，包含参考答案。目录固定在主图之后，长文件名会缩略，最多展示 40 份。</p>
                 ) : (
                   <>
                     <div className="fileRow">
                       <button className="outline" onClick={() => move(0)}>
                         设为主图
                       </button>
-                      {at > 1 && (
+                      {at > (hasCatalog ? 2 : 1) && (
                         <button onClick={() => move(at - 1)}>前移</button>
                       )}
                       {at < posters.length - 1 && (
@@ -471,9 +526,17 @@ export function Promotion({
                     </label>
                   </>
                 )}
-                <button
+                {!p.catalog && <button
                   className="full"
                   onClick={() => {
+                    if (at === 0 && hasCatalog) {
+                      if (posters.length === 2) {
+                        if (confirm("同时移除主图和目录图？")) replace([]);
+                      } else if (confirm("删除主图并将第一张内页图设为主图？")) {
+                        replace([posters[2], posters[1], ...posters.slice(3)]);
+                      }
+                      return;
+                    }
                     if (
                       at === 0 &&
                       posters.length > 1 &&
@@ -485,7 +548,7 @@ export function Promotion({
                   }}
                 >
                   删除当前图
-                </button>
+                </button>}
               </div>
             </div>
           </>

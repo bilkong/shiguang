@@ -72,6 +72,8 @@ type Marketing = {
   notes: { angle: string; title: string; body: string; tags: string }[];
 };
 export type Poster = {
+  style?: "classic" | "journal" | "editorial" | "ink";
+  catalog?: boolean;
   title: string;
   badge?: string | null;
   art?: "fox" | "sunrise" | null;
