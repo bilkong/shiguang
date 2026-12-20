@@ -195,3 +195,26 @@
   flex-wrap: wrap;
   gap: 8px;
 }
+
+.finished-panel {
+  display: grid;
+  gap: 14px;
+  overflow-wrap: anywhere;
+}
+.finished-panel :is(.panel-heading, h2, button) {
+  margin: 0;
+}
+@media (max-width: 1099px) {
+  .preview-workspace:has(.finished-panel) {
+    grid-template-areas: "viewer export";
+  }
+}
+@media (max-width: 760px) {
+  .preview-workspace:has(.finished-panel) {
+    grid-template-areas: "viewer" "export";
+  }
+}
+.batch-progress { margin: 12px 0; }
+.batch-progress > div { display: grid; gap: 4px; padding: 9px 0; }
+.batch-progress > div + div { border-top: 1px solid #e3ecf7; }
+.batch-progress small { font-variant-numeric: tabular-nums; }

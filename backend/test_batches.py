@@ -55,6 +55,36 @@ class BatchTests(unittest.TestCase):
             self.assertNotIn("第11-13天",model.call_args.args[1][1]["content"])
             self.assertEqual(self.c.post("/api/workshop/task",json=body).status_code,422)
 
+    def test_mono_depends_on_print_needs(self):
+        body = dict(key=1, version=self.c.get(self.url).json()["version"], action="plan")
+        proposed = dict(audience="学生", goal="阅读", files=[
+            dict(name="阅读精练", kind="exercise", instruction="A4打印"),
+            dict(name="黑白打印版", kind="mono", parent="阅读精练", instruction="省墨"),
+            dict(name="参考答案", kind="answers", parent="阅读精练", instruction="答案")])
+        with patch.object(service, "invoke", AsyncMock(return_value=json.dumps(proposed))):
+            for changes, expected in [([], False), (["A4打印"], False), (["全班复印"], True),
+                                      (["另附黑白版"], True), (["另附黑白版", "去掉黑白版"], False),
+                                      (["全班复印，不需要黑白版"], False)]:
+                params = dict(body, draft=proposed,
+                              changes=changes) if changes else body
+                files = self.c.post("/api/workshop/task", json=params).raise_for_status().json()["files"]
+                self.assertEqual([f["kind"] for f in files],
+                                 ["exercise"] + (["mono"] if expected else []) + ["answers"], changes)
+                self.assertTrue(all(f["parent"] == files[0]["id"] for f in files[1:]))
+
+    def test_reading_plan_replaces_mono_to_meet_minimum(self):
+        core = [dict(name=f"阅读专题{i}", kind="exercise", instruction="练习") for i in range(6)]
+        def proposal(files):
+            return json.dumps(dict(audience="八年级", goal="语文阅读", files=files))
+        for kind in ("mono", "document"):
+            copy = dict(name="阅读理解专题练习_黑白打印版", kind=kind, parent="阅读专题0", instruction="同题")
+            body = dict(key=1, version=self.c.get(self.url).json()["version"], action="plan",
+                        draft=json.loads(proposal(core[:5]+[copy])), changes=["加强阅读训练"],
+                        brief=dict(minFiles=6, maxFiles=10))
+            with patch.object(service, "invoke", AsyncMock(side_effect=[proposal(core[:5]+[copy]), proposal(core)])):
+                result = self.c.post("/api/workshop/task", json=body).raise_for_status().json()
+                self.assertEqual([f["name"] for f in result["files"]], [f["name"] for f in core])
+
     def test_planning_range(self):
         space = self.c.get(self.url).json()
         for low, high in [(3,2),(0,1),(1,41),(1.5,2)]:

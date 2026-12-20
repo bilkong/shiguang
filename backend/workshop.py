@@ -1,4 +1,5 @@
 """Product workspaces. A plan is explicit, generated files are saved independently."""
+import asyncio
 import io
 import base64
 import json
@@ -12,10 +13,11 @@ import zlib
 from typing import Literal
 
 import pymupdf
+from fastapi.requests import Request
 from fastapi import APIRouter, HTTPException, Response
 from pydantic import BaseModel, Field, model_validator
 
-from . import service
+from . import chinese_workshop, service, workshop_chapters as chapter_rules
 from .delivery import Brief, database, get
 from .documents import LOCK
 from .illustrations import ART
@@ -66,6 +68,8 @@ class File(BaseModel):
     approved: bool = False
     error: str = ""
     previous: Render | None = None
+    lengthMode: Literal["auto", "short", "chapters"] = "auto"
+    chapters: list[chapter_rules.Chapter] = Field(default_factory=list, max_length=6)
     partial: list[Section] = Field(default_factory=list)
     imported: Literal["","pdf","docx","png","jpg"] = ""
     content: str = Field("",max_length=42_000_000)
@@ -150,15 +154,16 @@ def store(db, key, space):
     originals = {f.id:f for f in old.files}
     for f in space.files:
         before = originals.get(f.id)
-        if before and (before.name, before.kind, before.instruction) != (f.name, f.kind, f.instruction):
+        if before and (before.name, before.kind, before.instruction, before.lengthMode) != (f.name, f.kind, f.instruction, f.lengthMode):
             f.partial = []
+            f.chapters = []
     space.version += 1
     blob = zlib.compress(space.model_dump_json(exclude_defaults=True).encode())
     db.execute("INSERT OR REPLACE INTO workshops VALUES(?,?)", (key, blob))
     if old.files != space.files:
         # Retain existing link for reference, but never offer stale copy after file changes.
         def snapshot(s):
-            return [f.model_dump(exclude={"approved","previous","error","instruction","partial"}) for f in s.files]
+            return [f.model_dump(exclude={"approved","previous","error","instruction","partial","chapters","lengthMode"}) for f in s.files]
         if snapshot(old) != snapshot(space):
             db.execute("UPDATE goods SET source=NULL WHERE id=?", (key,))
             db.execute("INSERT OR REPLACE INTO revised VALUES(?)", (key,))
@@ -313,11 +318,19 @@ class Task(BaseModel):
     changes: list[str] = Field(default_factory=list, max_length=20)
 
 
-async def ask(prompt, context, schema):
-    raw = await service.invoke(service.config("ai"), [
+async def ask(prompt, context, schema, notify=None):
+    messages = [
         {"role":"system","content":prompt + "\n只返回一个合法 JSON 对象。"},
         {"role":"user","content":json.dumps(context, ensure_ascii=False)}
-    ])
+    ]
+    if notify:
+        try:
+            async with asyncio.timeout(360):
+                raw = await service.invoke(service.config("ai"), messages, notify=notify)
+        except TimeoutError as exc:
+            raise HTTPException(504, "单次生成超过6分钟，请从已保存进度继续。") from exc
+    else:
+        raw = await service.invoke(service.config("ai"), messages)
     try:
         return schema.model_validate_json(raw[raw.index("{"):raw.rindex("}")+1])
     except ValueError as exc:
@@ -351,9 +364,12 @@ async def plan(context):
     prompt = """你是教育商品策划。根据商品名称和实际用途设计原创、可打印的交付文件。仅保留有明确使用价值的内容，不凑数量、不加赠品或营销材料。
 专题复习按知识点、题型或能力组织，突出重点、方法和典型例题。其他商品按自身使用场景组织，不照搬复习结构。不得自行设定周期、每日任务、打卡或奖励。
 返回 {"audience":"适用对象","goal":"核心目标和内容大纲","files":[{"name":"文件名不含扩展名","kind":"document","instruction":"具体内容、重点和适用难度","parent":"","format":"pdf"}]}。
-kind 可选 document(讲解、范例等)、exercise(带答案的练习原稿)、mono(同题黑白版)、answers(从练习提取答案)。仅在需要独立答案时安排 answers。
-先列原稿，mono 和 answers 的 parent 必须填对应原稿的完整文件名，其他留空。文件名唯一。format 取 pdf/docx/both。
+kind 可选 document(讲解、范例等)、exercise(带答案的练习原稿)、answers(从练习提取答案)。仅在需要独立答案时安排 answers。
+先列原稿，派生文件的 parent 必须填对应原稿的完整文件名，其他留空。文件名唯一。format 取 pdf/docx/both。
 已有文件仅用于避免重复，不继承其结构。"""
+    prompt += chapter_rules.PLAN_RULE
+    if chinese_workshop.is_chinese(context):
+        prompt += chinese_workshop.PLAN
     brief = context["策划要求"]
     requests = [context["商品"], brief.get("goal",""), brief.get("extra",""), *context.get("调整记录", [])]
     def wants(pattern):
@@ -361,6 +377,22 @@ kind 可选 document(讲解、范例等)、exercise(带答案的练习原稿)、
             if re.search(pattern, clause):
                 return not re.search(r"不要|不需要|无需|取消|去掉|删除|去除|不用|不含|不加|不按|不做|移除|不再|不设|别加|不安排", clause)
         return False
+
+    # Explicit version preferences take priority over printing scenarios.
+    allow_mono = wants(r"复印|批量打印|大量打印|省墨|节墨|低墨|油印")
+    for text in [brief.get("style", ""), *requests]:
+        for clause in re.split(r"[，。；,;\n]", text):
+            if re.search(r"(?:仅|只)(?:要|保留|做|出|需)?彩色", clause):
+                allow_mono = False
+            elif re.search(r"黑白|单色打印|灰度打印", clause):
+                allow_mono = not re.search(
+                    r"(?:不|无需|取消|去掉|删除|去除|移除|别|禁止|避免).{0,8}(?:黑白|单色打印|灰度打印)|黑白版?(?:不要|取消|去掉|删除)",
+                    clause,
+                )
+    if allow_mono:
+        prompt += "\n可选 mono（同一原稿的黑白版）。仅当明确要求另出一版，或彩色原稿确需另配省墨复印版时才添加，逐份判断。仅要求适合黑白打印时直接优化原稿。每份原稿最多配一份，不能借此凑数。"
+    else:
+        prompt += "\n即使旧草案已有黑白副本也应移除。仅交付原稿和必要的配套资料，不另列黑白版或省墨副本，不在大纲中承诺这些副本。普通练习、A4 打印和文件数量要求均不构成另出版本的理由。"
 
     schedule = r"(?:第\s*)?[零一二三四五六七八九十百两\d]+\s*天|每日|每天|按天|日练|按日|逐日|第\s*[\d一二三四五六七八九十]+\s*日|日打卡|(?i:Day\s*\d+)"
     timed = wants(schedule)
@@ -380,12 +412,15 @@ kind 可选 document(讲解、范例等)、exercise(带答案的练习原稿)、
     target = f"{low} 份" if low == high else f"{low} 至 {high} 份"
     if brief.get("minFiles") or brief.get("maxFiles"):
         prompt += (f"\n本次 files 必须为 {target}，此范围优先于商品规模和文字要求。"
-                   "已有文件不计入，独立答案、黑白版各计一份，双格式仍计一份。按主题合理合并或拆分，避免重复或添加无关附件。")
+                   "已有文件不计入，按实际交付文件计数，双格式仍计一份。按主题合理合并或拆分，避免重复或添加无关附件。")
     # Avoid seeding a fresh proposal with the previous plan's detailed instructions.
     context = dict(context, 文件清单=[row[0] for row in context.get("文件清单", [])
                                     if timed or not re.search(schedule, row[0], re.I)])
     for attempt in range(2):
         data = await ask(prompt, context, Plan)
+        if not allow_mono:
+            data.files = [p for p in data.files if p.kind != "mono" and not re.search(
+                r"(?:黑白|灰度|省墨|单色)(?:打印|复印)?版(?:$|[（(._ ·-])", p.name)]
         data.files = [p for p in data.files if not any(
             k not in allowed and (p.kind == k or re.search(pattern, p.name))
             for k, pattern in extras.items())]
@@ -437,7 +472,7 @@ def daily_count(f):
     return int(match[1]) if match else None
 
 
-async def write(context, f, days=None):
+async def write(context, f, days=None, notify=None):
     if f.kind == "tracker":
         match = re.search(r"(\d{1,3})\s*[天日]", f.instruction + " " + context["商品"])
         if not match:
@@ -453,6 +488,10 @@ async def write(context, f, days=None):
 只制作指定文件，不重复计划中其他文件。原创、适龄、可直接使用。按该文件的主题和内容自然分节，不自行安排天数、打卡或证书。
 exercise 每条必须写具体问题、独立的 answer 和 explanation。题干不能泄露答案，避免只能通过颜色判断的题目。
 需要图片的幼儿活动可在 section.pictures 选择下列已有图卡名称，最多6个。不可要求观察并不存在的图片。""" + "、".join(ART)
+        if chinese_workshop.is_chinese(context, f.name, f.instruction):
+            prompt += chinese_workshop.WRITE
+            if f.kind == "exercise":
+                prompt += chinese_workshop.EXERCISE
         if days:
             first,last=days
             count=daily_count(f)
@@ -463,7 +502,13 @@ exercise 每条必须写具体问题、独立的 answer 和 explanation。题干
             if count:
                 prompt += f"每天严格 {count} 条 items。"
             context = dict(context, 本批日期=list(range(first,last+1)), 前批主题=[s.heading for s in f.partial[-3:]])
-        material = await ask(prompt, dict(context, 本次文件=f.name, 类型=f.kind, 要求=f.instruction), Material)
+        if not days and not day_range(f):
+            limits, extra = chapter_rules.instructions(f)
+            prompt += limits
+            context = dict(context, **extra)
+        material = await ask(prompt, dict(context, 本次文件=f.name, 类型=f.kind, 要求=f.instruction), Material, notify)
+        if not days and not day_range(f):
+            chapter_rules.validate(f, material.sections)
         if any(pic not in ART for section in material.sections for pic in section.pictures):
             raise HTTPException(422,"原稿包含尚未提供的图卡，请重新制作。")
         interval = days or day_range(f)
@@ -488,38 +533,106 @@ class BatchRequest(BaseModel):
     key: int
     version: int
     file: str
+    additional: list[str] = Field(default_factory=list, max_length=3)
     days: int = Field(default=2,ge=1,le=5)
 
 
 @router.post("/batch")
 async def make_batch(body: BatchRequest):
+    return await run_batch(body)
+
+
+@router.post("/batch/stream")
+async def batch_progress(body: BatchRequest):
+    return chapter_rules.stream_batch(lambda emit: run_batch(body, emit))
+
+
+async def run_batch(body, emit=None):
     with database() as db:
         space = load(db,body.key)
         title = get(db,body.key)["title"]
     if space.version != body.version:
         raise HTTPException(409,"商品已在其他页面更新，请刷新后重试。")
-    f = next((v for v in space.files if v.id==body.file and not v.parent and not v.imported),None)
-    if not f:
-        raise HTTPException(404,"未找到可制作的原稿。")
+    ids = [body.file, *body.additional]
+    if len(set(ids)) != len(ids):
+        raise HTTPException(422, "同一批不能重复制作同一份文件。")
+    roots = {f.id: f for f in space.files if not f.parent and not f.imported}
+    if any(key not in roots for key in ids):
+        raise HTTPException(404, "未找到可制作的原稿。")
+    # Validate the whole group before starting any paid requests.
+    jobs = [(roots[key], batch_range(roots[key], body.days)) for key in ids]
+    if len(jobs) == 1:
+        f, days = jobs[0]
+        await make_one(body.key, space, title, f, days, emit)
+    else:
+        import asyncio
+        tasks = [asyncio.create_task(make_one(body.key, space, title, f, days, emit))
+                 for f, days in jobs]
+        try:
+            await asyncio.gather(*tasks)
+        finally:
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+    first = jobs[0][0]
+    return {"space": space, "more": bool(first.partial) and not first.error,
+            "error": first.error, "processed": ids}
+
+
+def batch_range(f, size):
     span = day_range(f)
-    days = None
-    label = "整份"
     if span:
         start = span[0]+len(f.partial)
         if start > span[1]:
             raise HTTPException(409,"分批记录与制作要求不符，请调整文件要求。")
-        days = start,min(span[1],start+body.days-1)
-        label = f"第{days[0]}–{days[1]}天"
+        return start, min(span[1], start + size - 1)
+    return None
+
+
+async def make_one(key, space, title, f, days, emit=None):
+    span = day_range(f)
+    label = f"第{days[0]}–{days[1]}天" if days else "整份"
     context = {"商品":title,"策划要求":space.brief.model_dump(),
                "其他原稿":[d.name for d in space.files if d.id!=f.id and not d.parent]}
+    split = not days and chapter_rules.long_form(f)
+    if split:
+        label = f"第{len(f.partial)+1}章" if f.chapters else "分章提纲"
+
+    def report(**info):
+        if not days and info.get("chars", 0) > 16000:
+            raise HTTPException(422, "本次输出过长，请重试当前章或缩小制作范围。")
+        if emit:
+            emit(dict(file=f.id, stage=label, **info))
+
+    def checkpoint():
+        with database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            store(db, key, space)
+
     trace = uuid.uuid4().hex[:8]
-    tag = f"workshop ref={trace} SG{body.key:04d} file={f.name!r} batch={label}"
+    tag = f"workshop ref={trace} SG{key:04d} file={f.name!r} batch={label}"
     started = time.monotonic()
     log.info("%s started",tag)
     try:
-        result = await write(context,f,days)
-        sections = [*f.partial,*result.material.sections] if days else result.material.sections
-        if days and days[1]<span[1]:
+        if split and not f.chapters:
+            report()
+            outline = await ask(chapter_rules.OUTLINE, dict(context, 本次文件=f.name, 类型=f.kind, 要求=f.instruction),
+                                chapter_rules.Outline, report if emit else None)
+            f.chapters = outline.chapters
+            f.error = ""
+            checkpoint()
+            report(saved=True)
+        if split:
+            if len(f.partial) >= len(f.chapters):
+                raise HTTPException(409, "章节记录不一致，请重新设置制作要求。")
+            label = f"第{len(f.partial)+1}/{len(f.chapters)}章 · {f.chapters[len(f.partial)].title}"
+            log.info("%s writing=%s", tag, label)
+        report()
+        result = await write(context, f, days, report if emit else None)
+        # No await between mutating the shared workspace and committing its version.
+        sections = [*f.partial, *result.material.sections] if days or split else result.material.sections
+        if (days and days[1]<span[1]) or (split and len(sections) < len(f.chapters)):
             f.partial = sections
         else:
             result.material.sections = sections
@@ -529,6 +642,7 @@ async def make_batch(body: BatchRequest):
             f.previous = f.source or f.previous
             f.source = result
             f.partial = []
+            f.chapters = []
             for entry in space.files:
                 if entry.id==f.id or entry.parent==f.id:
                     entry.approved=False
@@ -540,16 +654,35 @@ async def make_batch(body: BatchRequest):
         cause=exc.__cause__ or exc.__context__ or exc
         log.warning("%s status=%d elapsed=%.2fs type=%s detail=%s",tag,code,
                     time.monotonic()-started,type(cause).__name__,message)
-    with database() as db:
-        db.execute("BEGIN IMMEDIATE")
-        store(db,body.key,space)
+    checkpoint()
+    report(saved=not f.error, failed=bool(f.error))
     if not f.error:
         log.info("%s status=200 elapsed=%.2fs sections=%d",tag,time.monotonic()-started,len(sections))
-    return {"space":space,"more":bool(f.partial) and not f.error,"error":f.error}
+
+
+async def plan_until_disconnect(context, request: Request):
+    # FastAPI has already consumed the JSON body. The next event is a disconnect.
+    async def disconnected():
+        while (await request.receive())["type"] != "http.disconnect":
+            pass
+
+    result = asyncio.create_task(plan(context))
+    watcher = asyncio.create_task(disconnected())
+    try:
+        done, _ = await asyncio.wait((result, watcher), return_when=asyncio.FIRST_COMPLETED)
+        if result in done:
+            return result.result()
+        watcher.result()
+        return Response(status_code=499)
+    finally:
+        for job in (result, watcher):
+            if not job.done():
+                job.cancel()
+        await asyncio.gather(result, watcher, return_exceptions=True)
 
 
 @router.post("/task")
-async def task(body: Task):
+async def task(body: Task, request: Request):
     with database() as db:
         space = load(db, body.key)
         title = get(db, body.key)["title"]
@@ -564,7 +697,7 @@ async def task(body: Task):
             if not body.changes or not body.changes[-1].strip():
                 raise HTTPException(422, "请填写调整要求。")
             context.update(当前草案=body.draft.model_dump(), 调整记录=body.changes)
-        return await plan(context)
+        return await plan_until_disconnect(context, request)
     if body.action in ("copy","images"):
         context["真实内容"] = [[f.id,f.name, f.imported or [s.heading for s in source_for(space,f).material.sections][:35]] for f in space.files]
         if body.action=="images":

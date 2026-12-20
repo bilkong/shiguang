@@ -22,6 +22,7 @@ import { api, modes, type Result } from "./data";
 import type { Product } from "./Products";
 import { Promotion } from "./Promotion";
 import type { Layout } from "./ReviewLayout";
+import { produce } from "./workshopStream";
 import "./workshop.css";
 
 const Preview = lazy(() => import("./Preview"));
@@ -56,6 +57,8 @@ type Doc = {
   approved: boolean;
   error: string;
   previous: Source | null;
+  lengthMode?: "auto" | "short" | "chapters";
+  chapters?: {title:string; focus:string}[];
   partial?: { heading: string }[];
   imported?: string;
   content?: string;
@@ -144,6 +147,7 @@ export function Workshop({
   const [query, nav] = useSearchParams();
   const tab = query.get("tab") || "delivery",
     edit = query.get("edit");
+  const lastViewed = useRef<string | null>(null);
   const [data, set] = useState<Space>();
   const [progress, status] = useState(""),
     [error, fail] = useState("");
@@ -156,10 +160,14 @@ export function Workshop({
     goal: string;
   };
   const [proposal, offer] = useState<Proposal>();
+  const [planning, setPlanning] = useState<AbortController>();
+  useEffect(() => () => planning?.abort(), [planning]);
   const [expanded, expand] = useState(false);
   const [message, compose] = useState("");
   const [history, remember] = useState<{before: Proposal; request: string; reply: string}[]>([]);
   const stop = useRef(false);
+  const [liveFiles, setLiveFiles] = useState<Record<string, string>>({});
+  const [parallel, setParallel] = useState(2);
   const [batchDays, setBatchDays] = useState(2);
   const base = "workshop/" + item.id;
   useEffect(() => {
@@ -176,6 +184,15 @@ export function Workshop({
       stop.current = true;
     };
   }, [base]);
+  useEffect(() => {
+    if (edit) {
+      lastViewed.current = edit;
+      document.querySelector("main")?.scrollTo(0, 0);
+    } else if (tab === "files" && lastViewed.current) {
+      document.getElementById(`file-${lastViewed.current}`)?.scrollIntoView({ block: "center" });
+      lastViewed.current = null;
+    }
+  }, [edit, tab]);
   if (!data)
     return <section className="panel">{error || "读取商品中…"}</section>;
   const s = data;
@@ -199,6 +216,7 @@ export function Workshop({
       fail((e as Error).message);
       status("");
     } finally {
+      setLiveFiles({});
       wait(false);
     }
   }
@@ -208,14 +226,14 @@ export function Workshop({
     await refresh();
     return updated;
   }
-  async function task(action: string, space: Space, file = "") {
+  async function task(action: string, space: Space, file = "", signal?: AbortSignal) {
     return (
       await api("workshop/task", {
         key: item.id,
         version: space.version,
         action,
         file,
-      })
+      }, signal)
     ).json();
   }
   function adjust() {
@@ -268,7 +286,7 @@ export function Workshop({
   async function batch(one?: Doc) {
     if (
       one?.source &&
-      !one.partial?.length &&
+      !one.partial?.length && !one.chapters?.length &&
       !confirm("重新制作这份文件？成功后可恢复上一次原稿。")
     )
       return;
@@ -278,46 +296,43 @@ export function Workshop({
     const todo = one
       ? [one]
       : files.filter(
-          (d) => !d.parent && (!d.source || d.partial?.length) && !d.imported,
+          (d) => !d.parent && (!d.source || d.partial?.length || d.chapters?.length) && !d.imported,
         );
-    for (const [i, f] of todo.entries()) {
-      if (stop.current) break;
-      let saved = f.partial?.length || 0;
-      while (!stop.current) {
-        status(
-          "制作 " +
-            (i + 1) +
-            " / " +
-            todo.length +
-            " · " +
-            f.name +
-            (saved ? " · 已保存 " + saved + " 天，正在制作下一批" : ""),
-        );
-        const response = await api("workshop/batch", {
-          key: item.id,
-          version: state.version,
-          file: f.id,
-          days: batchDays,
-        });
-        const result = await response.json();
-        state = result.space;
-        set(state);
-        if (result.error) {
-          failures++;
-          if (failures >= 2) {
-            status(
-              "连续两次制作失败，队列已暂停。请检查文件提示后继续，已完成的批次会保留。",
-            );
-            return;
-          }
-          break;
+    const total = todo.length;
+    let finished = 0;
+    while (todo.length && !stop.current) {
+      const group = todo.splice(0, parallel);
+      status(`已处理 ${finished}/${total} 份 · 本批 ${group.length} 份`);
+      setLiveFiles(Object.fromEntries(group.map(f => [f.id, "准备中…"])));
+      const result = await produce({
+        key: item.id,
+        version: state.version,
+        file: group[0].id,
+        additional: group.slice(1).map(f => f.id),
+        days: batchDays,
+      }, (id, text) => setLiveFiles(prev => ({ ...prev, [id]: text })));
+      state = result.space;
+      set(state);
+      if (result.processed?.length !== group.length)
+        throw Error("返回的文件数与当前批次不符，请刷新后继续。");
+      let pause = false;
+      const unfinished: Doc[] = [];
+      for (const original of group) {
+        const f = state.files.find(d => d.id === original.id)!;
+        if (f.error) {
+          finished++;
+          if (++failures >= 2) pause = true;
+        } else {
+          if (f.kind === "exercise" || f.kind === "document") failures = 0;
+          if (f.partial?.length) unfinished.push(f);
+          else finished++;
         }
-        if (f.kind === "exercise" || f.kind === "document") failures = 0;
-        if (!result.more) {
-          await refresh();
-          break;
-        }
-        saved = state.files.find((d) => d.id === f.id)?.partial?.length || 0;
+      }
+      todo.unshift(...unfinished);
+      if (pause || stop.current || !todo.length) await refresh();
+      if (pause) {
+        status("连续两次制作失败，队列已暂停。本批成果已保留，请检查错误或降低并发数后继续。");
+        return;
       }
     }
     status(
@@ -338,6 +353,41 @@ export function Workshop({
     change(undefined);
   }
   const current = files.find((f) => f.id === edit);
+  const canPreview = (f: Doc) => f.imported !== "docx" && available(s, f);
+  const preview = (f: Doc, replace = false) => nav(
+    { id: String(item.id), tab: "files", edit: f.id, view: "finished" }, { replace },
+  );
+  if (edit && query.get("view") === "finished") {
+    if (!current || !canPreview(current)) return (
+      <section className="panel">成品已不可用。<button onClick={() => go("files")}>返回资料制作</button></section>
+    );
+    const ready = files.filter(canPreview);
+    const index = ready.indexOf(current);
+    const root = current.parent ? files.find(f => f.id === current.parent) : current;
+    return (
+      <Suspense fallback="正在打开成品…">
+        <Preview
+          key={`finished-${current.id}`}
+          id={2} kind="" demo={false} defaultLayout="smart" remember={() => {}}
+          result={{ material: { title: current.name, sections: [] }, sources: [] }}
+          back={() => nav({ id: String(item.id), tab: "files" }, { replace: true })}
+          finished={{
+            path: `${base}/file/${current.id}/pdf?v=${s.version}`,
+            actions: <>
+              <small>可预览文件 {index + 1} / {ready.length}</small>
+              {ready.length > 1 && <div className="between">
+                <button disabled={!index} onClick={() => preview(ready[index - 1], true)}>上一份</button>
+                <button disabled={index === ready.length - 1} onClick={() => preview(ready[index + 1], true)}>下一份</button>
+              </div>}
+              {root?.source && <button className="primary full" onClick={() => go("files", root.id)}>
+                {current.parent ? "编辑关联原稿" : "编辑原稿"}
+              </button>}
+            </>,
+          }}
+        />
+      </Suspense>
+    );
+  }
   if (edit && current?.source) {
     const src = current.source;
     return (
@@ -404,6 +454,13 @@ export function Workshop({
         </p>
       )}
       {progress && <div role="status">{progress}</div>}
+      {Object.keys(liveFiles).length > 0 && (
+        <section className="panel batch-progress" aria-label="文件制作进度">
+          {Object.entries(liveFiles).map(([id, text]) => (
+            <div key={id}><strong>{files.find(f => f.id === id)?.name}</strong><small>{text}</small></div>
+          ))}
+        </section>
+      )}
       {tab === "delivery" &&
         delivery(
           files.length > 1 || (!item.source && !!files.length),
@@ -411,8 +468,16 @@ export function Workshop({
         )}
       {tab === "plan" && (
         <section className="panel">
+          {planning && (
+            <div className="between">
+              <strong role="status">正在规划商品文件…</strong>
+              <button type="button" className="outline" onClick={() => planning.abort()}>
+                取消规划
+              </button>
+            </div>
+          )}
           <fieldset disabled={busy}>
-            {proposal && (
+            {!planning && proposal && (
               <div className="between">
                 <strong>建议方案 · {proposal.files.length} 份</strong>
                 <button className="outline" aria-expanded={expanded} onClick={() => expand(!expanded)}>
@@ -420,7 +485,7 @@ export function Workshop({
                 </button>
               </div>
             )}
-            {(!proposal || expanded) && <>
+            {!planning && (!proposal || expanded) && <>
             <div className="between">
               <strong>制作要求</strong>
               <button
@@ -506,13 +571,24 @@ export function Workshop({
               disabled={!!rangeError}
               onClick={() =>
                 run(async () => {
-                  status("正在规划商品文件…");
-                  const next = await save(s);
-                  offer(await task("plan", next));
-                  expand(false);
-                  remember([]);
-                  compose("");
-                  status("");
+                  const controller = new AbortController();
+                  const { signal } = controller;
+                  setPlanning(controller);
+                  try {
+                    const next = await save(s);
+                    signal.throwIfAborted();
+                    const result = await task("plan", next, "", signal);
+                    signal.throwIfAborted();
+                    offer(result);
+                    expand(false);
+                    remember([]);
+                    compose("");
+                  } catch (err) {
+                    if (!signal.aborted || !(err instanceof Error) || err.name !== "AbortError") throw err;
+                    status("已取消规划");
+                  } finally {
+                    setPlanning(undefined);
+                  }
                 })
               }
             >
@@ -522,7 +598,7 @@ export function Workshop({
             <p>确认方案后再制作正文。也可直接到「资料制作」手动添加文件。</p>
             </>}
             {rangeError && <p role="alert" className="error">{rangeError}</p>}
-            {proposal && (
+            {!planning && proposal && (
               <>
                 {!rangeError && (s.brief.minFiles || s.brief.maxFiles) && (
                   <small>本次要求 {low === high ? low : low + "–" + high} 份
@@ -724,6 +800,17 @@ export function Workshop({
                   </select>
                 </label>
               </div>
+              {(["document", "exercise"].includes(draft.kind)) && (
+                <label>内容篇幅
+                  <select value={draft.lengthMode ?? "auto"} onChange={e =>
+                    change({ ...draft, lengthMode: e.target.value as Doc["lengthMode"] })}>
+                    <option value="auto">自动判断篇幅</option>
+                    <option value="short">短稿 · 最多 4,000 字符</option>
+                    <option value="chapters">按章制作 · 2–6 章，共最多 12,000 字符</option>
+                  </select>
+                  <small>含题目、答案与解析。多日练习按天分批。更改名称、篇幅或内容要求会清空分批进度。</small>
+                </label>
+              )}
               {["mono", "answers"].includes(draft.kind) ? (
                 <label>
                   关联原稿
@@ -773,8 +860,19 @@ export function Workshop({
           )}
           {files.length > 0 && (
             <div className="fileRow">
+              <select
+                aria-label="同时制作文件数"
+                style={{ flex: "0 1 148px" }}
+                disabled={busy}
+                value={parallel}
+                onChange={e => setParallel(Number(e.target.value))}
+              >
+                {[1, 2, 3, 4].map(n => (
+                  <option key={n} value={n}>{n === 1 ? "逐份制作" : `同时制作 ${n} 份`}</option>
+                ))}
+              </select>
               {files.some((f) => f.kind === "exercise" &&
-                (!!f.partial?.length || /\d+\s*天/.test(f.name + " " + f.instruction))) && (
+                ((!!f.partial?.length && !f.chapters?.length) || /\d+\s*天/.test(f.name + " " + f.instruction))) && (
                 <select
                   style={{ flex: "0 1 148px" }}
                   disabled={busy}
@@ -803,13 +901,13 @@ export function Workshop({
                 <button
                   className="primary"
                   disabled={
-                    (complete && !files.some((d) => d.partial?.length)) ||
+                    (complete && !files.some((d) => d.partial?.length || d.chapters?.length)) ||
                     !!draft
                   }
                   onClick={() => run(() => batch())}
                 >
                   <Sparkles size={16} />
-                  {files.some((d) => d.partial?.length)
+                  {files.some((d) => d.partial?.length || d.chapters?.length)
                     ? "继续制作"
                     : complete
                       ? "制作完成"
@@ -840,6 +938,7 @@ export function Workshop({
             return (
               <fieldset
                 disabled={busy || !!draft}
+                id={`file-${f.id}`}
                 className="fileCard"
                 key={f.id}
               >
@@ -868,7 +967,14 @@ export function Workshop({
                   <p>需要关联含参考答案的原稿。</p>
                 )}
                 {f.instruction && <p>{f.instruction}</p>}
-                {!!f.partial?.length && (
+                {f.chapters?.length ? (
+                  <details>
+                    <summary>已保存 {f.partial?.length ?? 0}/{f.chapters.length} 章 · 查看分章提纲</summary>
+                    {f.chapters.map((chapter, i) => <p key={i}>
+                      {i < (f.partial?.length ?? 0) ? "已保存" : "待制作"} · {chapter.title} · {chapter.focus}
+                    </p>)}
+                  </details>
+                ) : !!f.partial?.length && (
                   <p className="ready">
                     已保存 {f.partial.length} 天 ·{" "}
                     {f.partial[f.partial.length - 1].heading}
@@ -880,20 +986,7 @@ export function Workshop({
                   {ok && (
                     <>
                       {f.imported !== "docx" && (
-                        <a
-                          target="_blank"
-                          rel="noreferrer"
-                          href={
-                            "/api/" +
-                            base +
-                            "/file/" +
-                            f.id +
-                            "/pdf?v=" +
-                            s.version
-                          }
-                        >
-                          预览成品
-                        </a>
+                        <button onClick={() => preview(f)}>预览成品</button>
                       )}
                       {f.source && (
                         <button onClick={() => go("files", f.id)}>
@@ -939,7 +1032,7 @@ export function Workshop({
                   )}
                   {!f.parent && !f.imported && (
                     <button onClick={() => run(() => batch(f))}>
-                      {f.partial?.length
+                      {f.partial?.length || f.chapters?.length
                         ? "继续此文件"
                         : ok
                           ? "重新制作"

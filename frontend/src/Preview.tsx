@@ -37,6 +37,7 @@ export default function Preview({
   demo,
   saved,
   commit,
+  finished,
   back,
 }: {
   kind: string;
@@ -47,6 +48,7 @@ export default function Preview({
   id: number;
   demo: boolean;
   saved?: {teacher:boolean;color:boolean;paper:string;seal:boolean;binding:boolean;numbering:boolean;space:string};
+  finished?: { path: string; actions: React.ReactNode };
   commit?: (params: object)=>Promise<void>;
   back: () => void;
 }) {
@@ -99,6 +101,7 @@ export default function Preview({
     turns.push({ manualTitle: true, material: { ...result.material, title } });
     updateChat({ turns, cursor: turns.length });
   }
+  const finishedPath = finished?.path;
   const initialPdf = useRef(reviewLayout === defaultLayout ? result.initialPdf : undefined);
   const params = {
     reviewLayout: id === 2 ? reviewLayout : undefined,
@@ -118,7 +121,10 @@ export default function Preview({
     fail("");
     setDoc(undefined);
     pdf.current = null;
-    const pending = initialPdf.current
+    const controller = new AbortController();
+    const pending = finishedPath
+      ? api(finishedPath, undefined, controller.signal).then(r => r.blob())
+      : initialPdf.current
       ? Promise.resolve(initialPdf.current)
       : api("render", { ...params, output: "pdf" }).then((r) => r.blob());
     initialPdf.current = undefined;
@@ -139,9 +145,10 @@ export default function Preview({
       });
     return () => {
       live = false;
+      controller.abort();
       loaded?.destroy();
     };
-  }, [teacher, color, result, paper, seal, binding, numbering, space, reviewLayout]);
+  }, [finishedPath, teacher, color, result, paper, seal, binding, numbering, space, reviewLayout]);
   useEffect(() => {
     if (!doc) return;
     let stop = false,
@@ -218,8 +225,10 @@ export default function Preview({
           : await (await api("render", { ...params, output, page })).blob();
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob);
-      a.download =
-        result.material.title.replace(/[\\/:*?"<>|]/g, "_").slice(0, 80) +
+      const safeTitle = result.material.title.replace(/[\\/:*?"<>|]/g, "_");
+      a.download = finished
+        ? safeTitle.replace(/\.pdf$/i, "") + ".pdf"
+        : safeTitle.slice(0, 80) +
         (id === 0 ? (teacher ? "_教师版" : "_学生版") : "") +
         "_" +
         paper +
@@ -238,7 +247,7 @@ export default function Preview({
     <>
       <button className="back" onClick={back}>
         <ArrowLeft size={17} />
-        {commit?"返回商品":"返回设置"}
+        {finished ? "返回资料制作" : commit ? "返回商品" : "返回设置"}
       </button>
       <dialog ref={picker}>
         <strong>添加到已有商品</strong>
@@ -254,8 +263,8 @@ export default function Preview({
         </>:<p>还没有商品，请先保存为新商品。</p>}
         <button className="outline full" onClick={()=>picker.current?.close()}>取消</button>
       </dialog>
-      <div className={"preview-workspace" + (collapsed ? " chat-collapsed" : "")}>
-        <aside className="panel chat-panel">
+      <div className={"preview-workspace" + (finished || collapsed ? " chat-collapsed" : "")}>
+        {!finished && <aside className="panel chat-panel">
           <div className="between panel-heading">
             <h3><MessageSquareText size={18} />AI 修改</h3>
             <button className="collapse-chat" aria-label="收起 AI 修改"
@@ -267,10 +276,10 @@ export default function Preview({
             reviewLayout={params.reviewLayout}
             pending={pending} setPending={setPending}
             locked={!!busy || editingTitle} update={updateChat} />
-        </aside>
+        </aside>}
         <div className="viewer">
           <div className="tools">
-            {collapsed && (
+            {!finished && collapsed && (
               <button className="expand-chat" onClick={() => setCollapsed(false)}>
                 <MessageSquareText size={18} />AI 修改
               </button>
@@ -330,7 +339,17 @@ export default function Preview({
             )}
           </div>
         </div>
-        <aside className="panel preview-panel">
+        {finished ? (
+          <aside className="panel preview-panel finished-panel">
+            <div className="panel-heading"><h3>成品预览</h3></div>
+            <h2>{result.material.title}</h2>
+            {finished.actions}
+            <button className="outline full" disabled={!doc || !!busy} onClick={() => download("pdf")}>
+              <Download size={17} />下载 PDF
+            </button>
+            {error && doc && <p role="alert" className="error">{error}</p>}
+          </aside>
+        ) : <aside className="panel preview-panel">
           <div className="panel-heading">
             <h3><SlidersHorizontal size={18} />排版导出</h3>
           </div>
@@ -501,7 +520,7 @@ export default function Preview({
             </details>
           )}
           <p>请核对教学内容和素材来源。Word 的分页可能随本机字体变化。</p>
-        </aside>
+        </aside>}
       </div>
     </>
   );
