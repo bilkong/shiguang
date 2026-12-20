@@ -2,7 +2,7 @@ const layouts = { smart: "智能排版", table: "表格优先", text: "纯文本
 export type Layout = keyof typeof layouts;
 
 export function ReviewLayout({ value, change }: {
-  value: Layout;
+  value: Layout | undefined;
   change: (layout: Layout) => void;
 }) {
   return (

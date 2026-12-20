@@ -21,6 +21,7 @@ import {
 import { api, modes, type Result } from "./data";
 import type { Product } from "./Products";
 import { Promotion } from "./Promotion";
+import type { FinishedLayout } from "./Preview";
 import type { Layout } from "./ReviewLayout";
 import { produce } from "./workshopStream";
 import "./workshop.css";
@@ -54,6 +55,7 @@ type Doc = {
   parent: string;
   format: string;
   source: Source | null;
+  finishedLayout?: FinishedLayout | null;
   approved: boolean;
   error: string;
   previous: Source | null;
@@ -373,6 +375,17 @@ export function Workshop({
           back={() => nav({ id: String(item.id), tab: "files" }, { replace: true })}
           finished={{
             path: `${base}/file/${current.id}/pdf?v=${s.version}`,
+            layout: (root?.source?.mode === "复习资料" || current.kind === "answers") &&
+              root?.kind !== "award" && root?.kind !== "tracker" ? {
+                path: `${base}/layout/${current.id}`,
+                version: s.version,
+                saved: current.finishedLayout ?? null,
+                ai: root?.kind === "document" && current.kind !== "answers",
+                save: async finishedLayout => {
+                  await save(withFiles(s, files.map(f => f.id === current.id
+                    ? { ...f, finishedLayout, approved: false } : f)));
+                },
+              } : undefined,
             actions: <>
               <small>可预览文件 {index + 1} / {ready.length}</small>
               {ready.length > 1 && <div className="between">

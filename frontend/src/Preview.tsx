@@ -27,6 +27,19 @@ import { printDocument } from "./print";
 import { useNavigate } from "react-router-dom";
 import { PackagePlus } from "lucide-react";
 GlobalWorkerOptions.workerSrc = worker;
+export type FinishedLayout = {
+  mode: Layout | "ai";
+  tables: { section: number; labels: string[] }[];
+};
+
+type LayoutOptions = {
+  path: string;
+  version: number;
+  saved: FinishedLayout | null;
+  ai: boolean;
+  save: (layout: FinishedLayout | null) => Promise<void>;
+};
+
 export default function Preview({
   kind,
   result: original,
@@ -48,7 +61,7 @@ export default function Preview({
   id: number;
   demo: boolean;
   saved?: {teacher:boolean;color:boolean;paper:string;seal:boolean;binding:boolean;numbering:boolean;space:string};
-  finished?: { path: string; actions: React.ReactNode };
+  finished?: { layout?: LayoutOptions; path: string; actions: React.ReactNode };
   commit?: (params: object)=>Promise<void>;
   back: () => void;
 }) {
@@ -101,7 +114,33 @@ export default function Preview({
     turns.push({ manualTitle: true, material: { ...result.material, title } });
     updateChat({ turns, cursor: turns.length });
   }
-  const finishedPath = finished?.path;
+  const options = finished?.layout;
+  const [draft, setDraft] = useState(options?.saved ?? null);
+  const dirty = JSON.stringify(draft) !== JSON.stringify(options?.saved ?? null);
+  const finishedPath = options?.path ?? finished?.path;
+  const layoutVersion = options?.version;
+  function chooseLayout(next: FinishedLayout | null) {
+    if (JSON.stringify(next) === JSON.stringify(draft)) return;
+    setDoc(undefined);
+    go(1);
+    setDraft(next);
+  }
+  async function handleLayout(action: "ai" | "save") {
+    if (!options || busy) return;
+    setBusy(action);
+    fail("");
+    try {
+      if (action === "save") await options.save(draft);
+      else {
+        const response = await api(options.path + "/suggest", { version: options.version });
+        chooseLayout(await response.json());
+      }
+    } catch (e) {
+      fail(e instanceof Error ? e.message : "排版失败，请重试");
+    } finally {
+      setBusy("");
+    }
+  }
   const initialPdf = useRef(reviewLayout === defaultLayout ? result.initialPdf : undefined);
   const params = {
     reviewLayout: id === 2 ? reviewLayout : undefined,
@@ -122,7 +161,9 @@ export default function Preview({
     setDoc(undefined);
     pdf.current = null;
     const controller = new AbortController();
-    const pending = finishedPath
+    const pending = finishedPath && layoutVersion !== undefined
+      ? api(finishedPath + "/preview", { version: layoutVersion, layout: draft }, controller.signal).then(r => r.blob())
+      : finishedPath
       ? api(finishedPath, undefined, controller.signal).then(r => r.blob())
       : initialPdf.current
       ? Promise.resolve(initialPdf.current)
@@ -148,7 +189,7 @@ export default function Preview({
       controller.abort();
       loaded?.destroy();
     };
-  }, [finishedPath, teacher, color, result, paper, seal, binding, numbering, space, reviewLayout]);
+  }, [finishedPath, layoutVersion, draft, teacher, color, finishedPath ? null : result, paper, seal, binding, numbering, space, reviewLayout]);
   useEffect(() => {
     if (!doc) return;
     let stop = false,
@@ -343,6 +384,25 @@ export default function Preview({
           <aside className="panel preview-panel finished-panel">
             <div className="panel-heading"><h3>成品预览</h3></div>
             <h2>{result.material.title}</h2>
+            {options && <fieldset className="finished-layout" disabled={!!busy}>
+              <ReviewLayout value={draft?.mode === "ai" ? undefined : draft?.mode}
+                change={mode => chooseLayout({ mode, tables: [] })} />
+              <div className="between">
+                <button aria-pressed={!draft} onClick={() => chooseLayout(null)}>原版</button>
+                {options.ai && <button aria-pressed={draft?.mode === "ai"} onClick={() => handleLayout("ai")}>
+                  {busy === "ai" ? "分析中…" : "AI 智能排版"}
+                </button>}
+              </div>
+              {options.ai && <small>仅点击 AI 智能排版时发送讲义摘录，可能产生费用。</small>}
+              <small role="status">
+                {draft?.mode === "ai" && `AI 选中 ${draft.tables.length} 节制表，`}
+                {dirty ? "当前为临时预览，保存后同步到导出并需重新审核。" : draft ? "已保存排版" : "当前为原稿排版"}
+              </small>
+              <button className="outline full" disabled={!doc || !dirty} onClick={() => handleLayout("save")}>
+                {busy === "save" ? "保存中…" : "保存排版"}
+              </button>
+              {dirty && <button onClick={() => chooseLayout(options.saved)}>放弃本次调整</button>}
+            </fieldset>}
             {finished.actions}
             <button className="outline full" disabled={!doc || !!busy} onClick={() => download("pdf")}>
               <Download size={17} />下载 PDF

@@ -218,3 +218,17 @@
 .batch-progress > div { display: grid; gap: 4px; padding: 9px 0; }
 .batch-progress > div + div { border-top: 1px solid #e3ecf7; }
 .batch-progress small { font-variant-numeric: tabular-nums; }
+.finished-panel .finished-layout {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  padding: 12px 0;
+  border: 0;
+  border-block: 1px solid #e3ecf7;
+  margin: 0;
+}
+.finished-layout .between button[aria-pressed="true"] {
+  background: #e5f1ff;
+  color: #174989;
+  border-color: #90b9ea;
+}
