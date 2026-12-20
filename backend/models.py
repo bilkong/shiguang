@@ -5,6 +5,7 @@ SchoolMode = Literal["智能出卷", "备课资料", "复习资料"]
 
 
 Mode = SchoolMode | Literal["幼儿早教"]
+ReviewLayout = Literal["smart", "table", "text"]
 
 
 class EarlyRequest(BaseModel):
@@ -31,6 +32,7 @@ class ExamPart(BaseModel):
 
 
 class RequestData(BaseModel):
+    reviewLayout: ReviewLayout = "smart"
     plan: list[ExamPart] | None = Field(None, min_length=1, max_length=12)
     mode: SchoolMode
     grade: str
@@ -65,6 +67,7 @@ class Figure(BaseModel):
 
 
 class Block(BaseModel):
+    cells: list[str] = Field(default_factory=list, max_length=3)
     options: list[str] = Field(default_factory=list, max_length=8)
     text: str = Field(min_length=1, max_length=6000)
     score: int = Field(0, ge=0)
@@ -74,22 +77,48 @@ class Block(BaseModel):
 
 
 class Section(BaseModel):
+    reviewStyle: ReviewLayout = "smart"
+    columns: list[str] = Field(default_factory=list, max_length=4)
+    caption: str = Field("", max_length=100)
     pictures: list[str] = Field(default_factory=list, max_length=6)
     layout: Literal["场景", "图卡"] = "图卡"
     english: bool = False
     passage: str = Field("", max_length=10000)
     heading: str
-    items: list[Block] = Field(min_length=1, max_length=80)
+    items: list[Block] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def check_columns(self):
+        if self.columns and (len(self.columns) < 2 or any(not c.strip() for c in self.columns)):
+            raise ValueError("表格需要 2 至 4 个列名")
+        if any(len(i.cells) != max(0, len(self.columns) - 1) for i in self.items):
+            raise ValueError("表格每行须由 text 和其余各列 cells 组成")
+        return self
 
 
 class Material(BaseModel):
     title: str
-    sections: list[Section] = Field(min_length=1, max_length=30)
+    sections: list[Section] = Field(min_length=1)
+
+    def check_size(self, mode: Mode):
+        if mode != "复习资料" and (
+            len(self.sections) > 30 or any(len(section.items) > 80 for section in self.sections)
+        ):
+            raise ValueError("资料小节或条目过多")
 
 
-class Render(BaseModel):
+class MaterialRequest(BaseModel):
+    reviewLayout: ReviewLayout = "smart"
     material: Material
     mode: Mode
+
+    @model_validator(mode="after")
+    def check_size(self):
+        self.material.check_size(self.mode)
+        return self
+
+
+class Render(MaterialRequest):
     color: bool
     teacher: bool
     output: Literal["pdf", "docx", "zip", "png"]

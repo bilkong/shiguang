@@ -5,6 +5,8 @@ import { api, type Result } from "./data";
 export type Step = {
   stage: "prepare" | "search" | "write" | "check" | "layout";
   attempt?: number;
+  batch?: number;
+  total?: number;
   sources?: number;
   heading?: string;
   chars?: number;
@@ -128,7 +130,9 @@ export function Progress({
                           ? "接口仅返回完整结果，正在等待模型回复"
                           : "等待模型返回内容…"}
                   </small>
-                  {!!step.chars && (
+                  {id === 2 ? (
+                    <small>{step.total ? `第 ${step.batch} / ${step.total} 批 · ` : ""}综合复习目标约 2 万字</small>
+                  ) : !!step.chars && (
                     <small>已接收 {step.chars.toLocaleString()} 个字符</small>
                   )}
                 </>

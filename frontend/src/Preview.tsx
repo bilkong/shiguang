@@ -1,5 +1,6 @@
 /// <reference types="vite/client" />
-import { useEffect, useState, useRef } from "react";
+import { useEffect, useMemo, useState, useRef } from "react";
+import { RevisionChat, type Conversation } from "./RevisionChat";
 import {
   getDocument,
   GlobalWorkerOptions,
@@ -15,25 +16,58 @@ import {
   ArrowLeft,
   LoaderCircle,
   Printer,
+  MessageSquareText,
+  SlidersHorizontal,
+  PanelLeftClose,
+  Pencil,
 } from "lucide-react";
 import { api, modes, type Result } from "./data";
+import { ReviewLayout, type Layout } from "./ReviewLayout";
 import { printDocument } from "./print";
+import { useNavigate } from "react-router-dom";
+import { PackagePlus } from "lucide-react";
 GlobalWorkerOptions.workerSrc = worker;
 export default function Preview({
   kind,
-  result,
+  result: original,
+  defaultLayout,
+  conversation,
+  remember,
   id,
   demo,
+  saved,
+  commit,
   back,
 }: {
   kind: string;
   result: Result;
+  defaultLayout: Layout;
+  conversation?: Conversation;
+  remember: (chat: Conversation) => void;
   id: number;
   demo: boolean;
+  saved?: {teacher:boolean;color:boolean;paper:string;seal:boolean;binding:boolean;numbering:boolean;space:string};
+  commit?: (params: object)=>Promise<void>;
   back: () => void;
 }) {
-  const [teacher, version] = useState(false),
-    [color, theme] = useState(id !== 0),
+  const navigate = useNavigate();
+  const [targets,setTargets]=useState<{id:number;title:string}[]>([]);
+  const picker=useRef<HTMLDialogElement>(null);
+  const [target,selectTarget]=useState("");
+  const [filename,setFilename]=useState("");
+  const [format,setFormat]=useState("pdf");
+  const [chat, setChat] = useState<Conversation>(conversation ?? { turns: [], cursor: 0 });
+  const [pending, setPending] = useState("");
+  const [titleDraft, setTitleDraft] = useState<string | null>(null);
+  const editingTitle = titleDraft !== null;
+  const [collapsed, setCollapsed] = useState(false);
+  const lastEdit = chat.turns.slice(0, chat.cursor).reverse().find(t => t.material);
+  const revised = lastEdit?.material;
+  const result = useMemo(() => revised
+    ? { ...original, material: revised, initialPdf: undefined }
+    : original, [original, revised]);
+  const [teacher, version] = useState(saved?.teacher ?? false),
+    [color, theme] = useState(saved?.color ?? id !== 0),
     [page, go] = useState(1),
     [zoom, scale] = useState(100);
   const [doc, setDoc] = useState<PDFDocumentProxy>(),
@@ -44,14 +78,30 @@ export default function Preview({
     printFrame = useRef<HTMLIFrameElement | null>(null);
   useEffect(() => () => printFrame.current?.remove(), []);
   const [paper, setPaper] = useState(
-    id === 0 && kind !== "随堂练习" ? "A3" : "A4",
+    saved?.paper ?? (id === 0 && kind !== "随堂练习" ? "A3" : "A4"),
   );
-  const [seal, setSeal] = useState(false),
-    [binding, setBinding] = useState(false),
-    [numbering, setNumbering] = useState(true),
-    [space, setSpace] = useState("normal");
-  const initialPdf = useRef(result.initialPdf);
+  const [seal, setSeal] = useState(saved?.seal ?? false),
+    [binding, setBinding] = useState(saved?.binding ?? false),
+    [numbering, setNumbering] = useState(saved?.numbering ?? true),
+    [space, setSpace] = useState(saved?.space ?? "normal");
+  const [reviewLayout, setReviewLayout] = useState(conversation?.layout ?? defaultLayout);
+  function updateChat(next: Conversation, layout = reviewLayout) {
+    setReviewLayout(layout);
+    setChat(next);
+    remember({ ...next, layout });
+  }
+  function saveTitle() {
+    const title = titleDraft?.trim();
+    if (!title) return;
+    setTitleDraft(null);
+    if (title === result.material.title) return;
+    const turns = chat.turns.slice(0, chat.cursor);
+    turns.push({ manualTitle: true, material: { ...result.material, title } });
+    updateChat({ turns, cursor: turns.length });
+  }
+  const initialPdf = useRef(reviewLayout === defaultLayout ? result.initialPdf : undefined);
   const params = {
+    reviewLayout: id === 2 ? reviewLayout : undefined,
     material: result.material,
     mode: modes[id],
     teacher,
@@ -67,7 +117,6 @@ export default function Preview({
       loaded: PDFDocumentProxy | undefined;
     fail("");
     setDoc(undefined);
-    go(1);
     pdf.current = null;
     const pending = initialPdf.current
       ? Promise.resolve(initialPdf.current)
@@ -78,7 +127,11 @@ export default function Preview({
         if (!live) return;
         pdf.current = b;
         loaded = await getDocument({ data: await b.arrayBuffer() }).promise;
-        if (live) setDoc(loaded);
+        if (live) {
+          const count = loaded.numPages;
+          go(current => Math.min(current, count));
+          setDoc(loaded);
+        }
         else loaded.destroy();
       })
       .catch((e) => {
@@ -88,7 +141,7 @@ export default function Preview({
       live = false;
       loaded?.destroy();
     };
-  }, [teacher, color, result, paper, seal, binding, numbering, space]);
+  }, [teacher, color, result, paper, seal, binding, numbering, space, reviewLayout]);
   useEffect(() => {
     if (!doc) return;
     let stop = false,
@@ -133,6 +186,28 @@ export default function Preview({
       setBusy("");
     }
   }
+  async function saveProduct(append=false) {
+    setBusy("product");
+    fail("");
+    try {
+      const source={ ...params, output: "pdf" };
+      if(commit) return await commit(source);
+      if(append){
+        await api("workshop/"+target+"/append",{source,name:filename.trim(),format});
+        navigate("/products?id="+target+"&tab=files");
+        return;
+      }
+      const saved = await (await api("delivery", {
+        title: result.material.title.trim().slice(0, 120) || "未命名资料",
+        source: { ...params, output: "pdf" },
+      })).json();
+      navigate("/products?id=" + saved.id);
+    } catch (e) {
+      fail((e as Error).message);
+    } finally {
+      setBusy("");
+    }
+  }
   async function download(output: string) {
     setBusy(output);
     fail("");
@@ -163,11 +238,43 @@ export default function Preview({
     <>
       <button className="back" onClick={back}>
         <ArrowLeft size={17} />
-        返回设置
+        {commit?"返回商品":"返回设置"}
       </button>
-      <div className="workspace">
+      <dialog ref={picker}>
+        <strong>添加到已有商品</strong>
+        {targets.length ? <>
+          <label>选择商品<select value={target} onChange={e=>selectTarget(e.target.value)}>
+            {targets.map(t=><option key={t.id} value={t.id}>SG{String(t.id).padStart(4,"0")} · {t.title}</option>)}
+          </select></label>
+          <label>文件名称<input value={filename} maxLength={120} onChange={e=>setFilename(e.target.value)}/></label>
+          <label>交付格式<select value={format} onChange={e=>setFormat(e.target.value)}>
+            <option value="pdf">PDF</option><option value="docx">Word</option><option value="both">PDF + Word</option>
+          </select></label>
+          <button className="primary full" disabled={!filename.trim()} onClick={()=>{picker.current?.close();saveProduct(true)}}>确认添加</button>
+        </>:<p>还没有商品，请先保存为新商品。</p>}
+        <button className="outline full" onClick={()=>picker.current?.close()}>取消</button>
+      </dialog>
+      <div className={"preview-workspace" + (collapsed ? " chat-collapsed" : "")}>
+        <aside className="panel chat-panel">
+          <div className="between panel-heading">
+            <h3><MessageSquareText size={18} />AI 修改</h3>
+            <button className="collapse-chat" aria-label="收起 AI 修改"
+              title="收起 AI 修改" onClick={() => setCollapsed(true)}>
+              <PanelLeftClose size={18} />
+            </button>
+          </div>
+          <RevisionChat id={id} material={result.material} chat={chat}
+            reviewLayout={params.reviewLayout}
+            pending={pending} setPending={setPending}
+            locked={!!busy || editingTitle} update={updateChat} />
+        </aside>
         <div className="viewer">
           <div className="tools">
+            {collapsed && (
+              <button className="expand-chat" onClick={() => setCollapsed(false)}>
+                <MessageSquareText size={18} />AI 修改
+              </button>
+            )}
             <div className="page-controls">
             <button
               aria-label="上一页"
@@ -205,7 +312,7 @@ export default function Preview({
               className="print-icon"
               aria-label="打印"
               title={busy === "print" ? "正在准备打印…" : "打印"}
-              disabled={!doc || !!busy}
+              disabled={!doc || !!busy || editingTitle}
               onClick={print}
             >
               {busy === "print" ? (
@@ -223,10 +330,42 @@ export default function Preview({
             )}
           </div>
         </div>
-        <aside className="panel">
-          <small>{demo ? "本地样例 · 非 AI 生成" : "资料预览"}</small>
-          <h2>{result.material.title}</h2>
-          <fieldset disabled={!!busy}>
+        <aside className="panel preview-panel">
+          <div className="panel-heading">
+            <h3><SlidersHorizontal size={18} />排版导出</h3>
+          </div>
+          <small>{lastEdit ? ("manualTitle" in lastEdit ? "已修改标题" : "AI 修改版")
+            : demo ? "本地样例 · 非 AI 生成" : "资料预览"}</small>
+          {editingTitle ? (
+            <div className="title-editor">
+              <textarea autoFocus rows={2} aria-label="资料标题" value={titleDraft}
+                onChange={e => setTitleDraft(e.target.value.replace(/[\r\n]+/g, " "))}
+                onKeyDown={e => {
+                  if (e.nativeEvent.isComposing) return;
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    saveTitle();
+                  } else if (e.key === "Escape") setTitleDraft(null);
+                }} />
+              {!titleDraft.trim() && <small role="alert" className="error">标题不能为空</small>}
+              <div className="actions">
+                <button className="outline" onClick={() => setTitleDraft(null)}>取消</button>
+                <button className="primary" disabled={!titleDraft.trim()} onClick={saveTitle}>保存</button>
+              </div>
+            </div>
+          ) : (
+            <h2 aria-label={result.material.title}>
+              <button className="edit-title" aria-label="编辑标题" title="编辑标题"
+                disabled={!!busy || !!pending} onClick={() => setTitleDraft(result.material.title)}>
+                <span>{result.material.title}</span>
+                <Pencil size={16} />
+              </button>
+            </h2>
+          )}
+          {id === 2 && result.reduced && (
+            <p role="status">生成提前结束，已保留完整条目。需要补充的考点，可在 AI 修改中指定。</p>
+          )}
+          <fieldset disabled={!!busy || editingTitle}>
             {id === 0 && (
               <>
                 <b>试卷版本</b>
@@ -246,6 +385,10 @@ export default function Preview({
                 </div>
               </>
             )}
+            {id === 2 && <ReviewLayout value={reviewLayout} change={(layout) => {
+              setReviewLayout(layout);
+              remember({ ...chat, layout });
+            }} />}
             <b>排版风格</b>
             <div className="seg">
               <button
@@ -315,6 +458,16 @@ export default function Preview({
               </label>
             )}
             <b>导出资料</b>
+            <button className="full primary" disabled={!!busy || !doc || editingTitle || !!pending} onClick={()=>saveProduct()}>
+              <PackagePlus size={17} />{busy === "product" ? "保存中…" : commit?"保存文件修改":"保存为商品"}
+            </button>
+            {!commit && <button className="outline full" disabled={!doc||!!pending} onClick={async()=>{
+              try {
+                const products=await (await api("delivery")).json();
+                setTargets(products);selectTarget(String(products[0]?.id||""));
+                setFilename(result.material.title.slice(0,120));picker.current?.showModal();
+              } catch(e){fail((e as Error).message)}
+            }}>添加到已有商品</button>}
             {[
               ["pdf", "PDF 文档"],
               ["docx", "Word 文档"],

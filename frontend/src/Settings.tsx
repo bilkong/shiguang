@@ -3,6 +3,14 @@ import { X, Check, LoaderCircle } from "lucide-react";
 import { api } from "./data";
 const blank = { url: "", model: "", hasKey: false };
 type Config = typeof blank;
+const defaults = {
+  provider: "tavily", engines: ["baidu", "bing"], limit: 5, fallback: false,
+};
+const engineNames = { baidu: "百度", bing: "必应", sogou: "搜狗" };
+function optionsOf(data: typeof defaults) {
+  const { provider, engines, limit, fallback } = { ...defaults, ...data };
+  return { provider, engines, limit, fallback };
+}
 export function Settings({ close, tab, changeTab }: {
   close: () => void;
   tab: "ai" | "search";
@@ -10,6 +18,8 @@ export function Settings({ close, tab, changeTab }: {
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const name = tab;
+  const [options, setOptions] = useState(defaults);
+  const local = tab === "search" && options.provider === "openwebsearch";
   const [saved, setSaved] = useState({ ai: blank, search: blank }),
     [form, setForm] = useState(blank);
   const [key, setKey] = useState(""),
@@ -32,6 +42,7 @@ export function Settings({ close, tab, changeTab }: {
       .then((d) => {
         if (!active) return;
         setSaved(d);
+        setOptions(optionsOf(d.search));
         setForm(d[tab]);
         setReady(true);
       })
@@ -59,12 +70,17 @@ export function Settings({ close, tab, changeTab }: {
       const r = await api(action === "test" ? "test" : "settings", {
         name,
         ...(clear ? saved[name] : form),
-        key,
+        key: local ? "" : key,
+        options: ai ? undefined : options,
         clear,
       });
-      if (action === "test") message("连接成功");
+      if (action === "test") {
+        const response = await r.json();
+        message(ai ? "连接成功" : `连接成功，找到 ${response.count} 条资料`);
+      }
       else {
-        const data: Config = await r.json();
+        const data: Config & typeof defaults = await r.json();
+        if (!ai) setOptions(optionsOf(data));
         setSaved({ ...saved, [name]: data });
         setForm(data);
         setKey("");
@@ -114,9 +130,58 @@ export function Settings({ close, tab, changeTab }: {
         <p>
           {ai
             ? "支持 OpenAI Chat Completions 兼容接口，地址填到 /v1 或供应商指定的基础路径。"
-            : "使用 Tavily 兼容接口。联网时会发送年级、学科、教材、范围和资料类型。"}
+            : "联网时会向所选服务发送年级、学科、教材、范围和资料类型。"}
         </p>
-        <label>
+        {!ai && (
+          <>
+            <div className="fields">
+              <label>搜索服务
+                <select value={options.provider} onChange={(e) => {
+                  setOptions({ ...options, provider: e.target.value });
+                  message("");
+                }}>
+                  <option value="openwebsearch">OpenWebSearch</option>
+                  <option value="tavily">Tavily</option>
+                </select>
+              </label>
+              <label>最多返回
+                <select value={options.limit} onChange={(e) => {
+                  setOptions({ ...options, limit: Number(e.target.value) });
+                  message("");
+                }}>
+                  {Array.from({ length: 10 }, (_, i) => (
+                    <option key={i} value={i + 1}>{i + 1} 条</option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            {local && (
+              <>
+                <div className="marks" role="group" aria-label="搜索引擎">
+                  {Object.entries(engineNames).map(([engine, title]) => {
+                    const checked = options.engines.includes(engine);
+                    return (
+                      <label key={engine}>
+                        <input type="checkbox" checked={checked}
+                          disabled={checked && options.engines.length === 1}
+                          onChange={() => {
+                            const engines = checked
+                              ? options.engines.filter((v) => v !== engine)
+                              : [...options.engines, engine];
+                            setOptions({ ...options, engines });
+                            message("");
+                          }} />
+                        {title}
+                      </label>
+                    );
+                  })}
+                </div>
+                <small>本机按需启动，无需密钥。至少选择一个搜索引擎。</small>
+              </>
+            )}
+          </>
+        )}
+        {!local && <label>
           {ai ? "Base URL" : "搜索接口完整地址"}
           <input
             value={form.url}
@@ -129,7 +194,7 @@ export function Settings({ close, tab, changeTab }: {
               message("");
             }}
           />
-        </label>
+        </label>}
         {ai && (
           <label>
             模型名称
@@ -140,7 +205,7 @@ export function Settings({ close, tab, changeTab }: {
             />
           </label>
         )}
-        <label>
+        {!local && <label>
           API Key
           <input
             type="password"
@@ -153,17 +218,26 @@ export function Settings({ close, tab, changeTab }: {
             }
             onChange={(e) => setKey(e.target.value)}
           />
-        </label>
-        <small>密钥仅存于本机数据库。更换地址后需重新填写。</small>
+        </label>}
+        {!local && <small>密钥仅存于本机数据库。更换地址后需重新填写。</small>}
+        {!ai && (
+          <div className="marks">
+            <label>
+              <input type="checkbox" checked={options.fallback}
+                onChange={(e) => setOptions({ ...options, fallback: e.target.checked })} />
+              生成时搜索失败或无结果，自动改用{local ? " Tavily" : " OpenWebSearch"}
+            </label>
+          </div>
+        )}
         <p role="status">{busy ? <LoaderCircle className="spin" /> : ready ? notice : ""}</p>
         <div className="actions">
-          <button
+          {!local && <button
             className="clear"
             disabled={!saved[name].hasKey}
             onClick={() => run("clear")}
           >
             清除密钥
-          </button>
+          </button>}
           <button className="outline" onClick={() => run("test")}>
             测试连接
           </button>

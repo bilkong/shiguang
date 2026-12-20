@@ -1,0 +1,612 @@
+"""Product workspaces. A plan is explicit, generated files are saved independently."""
+import io
+import base64
+import json
+import logging
+from logging.handlers import RotatingFileHandler
+import time
+import re
+import uuid
+import zipfile
+import zlib
+from typing import Literal
+
+import pymupdf
+from fastapi import APIRouter, HTTPException, Response
+from pydantic import BaseModel, Field, model_validator
+
+from . import service
+from .delivery import Brief, database, get
+from .documents import LOCK
+from .illustrations import ART
+from .models import Material, Render, Section
+
+log = logging.getLogger("shiguang.workshop")
+if not log.handlers:
+    handler = RotatingFileHandler(service.ROOT / "workshop-batches.log", maxBytes=2_000_000,
+                                  backupCount=3, encoding="utf-8", delay=True)
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+    log.addHandler(handler)
+    log.setLevel(logging.INFO)
+
+router = APIRouter(prefix="/api/workshop")
+Kind = Literal["document", "exercise", "mono", "answers", "tracker", "award"]
+Format = Literal["pdf", "docx", "both"]
+
+
+class IdeaRequest(BaseModel):
+    field: str = Field(default="自由探索",max_length=60)
+    audience: str = Field(default="",max_length=100)
+    scene: str = Field(default="",max_length=120)
+    form: str = Field(default="",max_length=50)
+    wishes: str = Field(default="",max_length=500)
+    exclude: list[str] = Field(default_factory=list,max_length=24)
+
+
+class Idea(BaseModel):
+    title: str = Field(min_length=1,max_length=120)
+    audience: str = Field(min_length=1)
+    need: str = Field(min_length=1)
+    contents: str = Field(min_length=1)
+    hook: str = Field(min_length=1)
+
+
+class Ideas(BaseModel):
+    ideas: list[Idea] = Field(min_length=1,max_length=6)
+
+
+class File(BaseModel):
+    id: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,64}$")
+    name: str = Field(min_length=1, max_length=120)
+    instruction: str = ""
+    kind: Kind = "document"
+    parent: str = ""
+    format: Format = "pdf"
+    source: Render | None = None
+    approved: bool = False
+    error: str = ""
+    previous: Render | None = None
+    partial: list[Section] = Field(default_factory=list)
+    imported: Literal["","pdf","docx","png","jpg"] = ""
+    content: str = Field("",max_length=42_000_000)
+
+
+class Take(BaseModel):
+    file: str
+    page: int = Field(1, ge=1)
+
+
+class Poster(BaseModel):
+    title: str
+    badge: str | None = Field(None, max_length=12)
+    art: Literal["fox", "sunrise"] | None = None
+    subtitle: str = ""
+    theme: Literal["blue","peach","green"] = "blue"
+    takes: list[Take] = Field(default_factory=list, max_length=4)
+    watermark: bool = True
+
+
+class Note(BaseModel):
+    angle: str
+    title: str
+    body: str
+    tags: str = ""
+
+
+class Copy(BaseModel):
+    headline: str = ""
+    description: str = ""
+    price: str = ""
+    notes: list[Note] = Field(default_factory=list)
+
+
+class Workspace(BaseModel):
+    version: int = 0
+    showLogo: bool = False
+    brief: Brief = Field(default_factory=Brief)
+    files: list[File] = Field(default_factory=list)
+    posters: list[Poster] = Field(default_factory=list, max_length=9)
+    marketing: Copy = Field(default_factory=Copy)
+
+    @model_validator(mode="after")
+    def validate_files(self):
+        ids = {f.id for f in self.files}
+        if len(ids) != len(self.files) or any(not f.name.strip() for f in self.files):
+            raise ValueError("文件名不能为空，编号不能重复")
+        roots = {f.id for f in self.files if f.kind not in ("mono", "answers") and not f.imported}
+        for f in self.files:
+            if f.imported:
+                if f.source or f.parent or not f.content:
+                    raise ValueError("外部文件不可绑定其他原稿")
+                base64.b64decode(f.content,validate=True)
+            if f.kind in ("mono", "answers"):
+                if f.parent not in roots or f.source:
+                    raise ValueError("派生文件需要指定原稿")
+            elif f.parent:
+                raise ValueError("独立文件不可指定原稿")
+        if any(t.file not in ids for p in self.posters for t in p.takes):
+            raise ValueError("宣传图引用的文件不存在")
+        return self
+
+
+def load(db, key):
+    row = get(db, key)
+    if row is None:
+        raise HTTPException(404, "未找到商品")
+    saved = db.execute("SELECT data FROM workshops WHERE product=?", (key,)).fetchone()
+    if saved:
+        return Workspace.model_validate_json(zlib.decompress(saved[0]))
+    space = Workspace()
+    if row["source"]:
+        req = Render.model_validate_json(zlib.decompress(row["source"]))
+        space.files.append(File(id="original", name=row["title"], source=req))
+    return space
+
+
+def store(db, key, space):
+    old = load(db, key)
+    if old.version != space.version:
+        raise HTTPException(409, "商品已在其他页面更新，请刷新后再操作。")
+    originals = {f.id:f for f in old.files}
+    for f in space.files:
+        before = originals.get(f.id)
+        if before and (before.name, before.kind, before.instruction) != (f.name, f.kind, f.instruction):
+            f.partial = []
+    space.version += 1
+    blob = zlib.compress(space.model_dump_json(exclude_defaults=True).encode())
+    db.execute("INSERT OR REPLACE INTO workshops VALUES(?,?)", (key, blob))
+    if old.files != space.files:
+        # Retain existing link for reference, but never offer stale copy after file changes.
+        def snapshot(s):
+            return [f.model_dump(exclude={"approved","previous","error","instruction","partial"}) for f in s.files]
+        if snapshot(old) != snapshot(space):
+            db.execute("UPDATE goods SET source=NULL WHERE id=?", (key,))
+            db.execute("INSERT OR REPLACE INTO revised VALUES(?)", (key,))
+    return space
+
+
+@router.get("/{key:int}")
+def workspace(key: int, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    with database() as db:
+        return load(db, key)
+
+
+@router.post("/{key:int}")
+def save(key: int, body: Workspace):
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        return store(db, key, body)
+
+
+class Attachment(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    source: Render
+    format: Format = "pdf"
+
+
+@router.post("/{key:int}/append")
+def append(key: int, body: Attachment):
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        space = load(db, key)
+        space.files.append(File(id=uuid.uuid4().hex, **body.model_dump()))
+        return store(db, key, space)
+
+
+def source_for(space, file):
+    if file.source:
+        return file.source
+    parent = next((p for p in space.files if p.id == file.parent), None)
+    if not parent or not parent.source:
+        raise HTTPException(409, f"请先制作《{parent.name if parent else file.name}》")
+    req = parent.source.model_copy(deep=True)
+    if file.kind == "mono":
+        req.color = False
+        return req
+    sections = []
+    for section in req.material.sections:
+        answers = []
+        for index, item in enumerate(section.items, 1):
+            if item.answer.strip():
+                answers.append(dict(text=f"{index}. {item.text}", answer=item.answer,
+                                    explanation=item.explanation))
+        if answers:
+            sections.append(dict(heading=section.heading, items=answers))
+    if not sections:
+        raise HTTPException(422, f"《{parent.name}》中没有独立的答案字段，请先补充答案。")
+    return Render(mode="复习资料", material=Material(title=file.name, sections=sections),
+                  output="pdf", teacher=True, color=req.color)
+
+
+def output(space, file, ext):
+    from .main import render
+    if file.imported:
+        raw=base64.b64decode(file.content)
+        if file.imported == ext:
+            return raw
+        if ext=="pdf" and file.imported in ("png","jpg"):
+            with LOCK,pymupdf.open(stream=raw,filetype=file.imported) as img:
+                return img.convert_to_pdf()
+        raise HTTPException(422,"请下载原格式文件")
+    req = source_for(space, file).model_copy(deep=True)
+    root = next((p for p in space.files if p.id == file.parent), file)
+    if root.kind == "exercise" and file.kind != "answers":
+        for section in req.material.sections:
+            for item in section.items:
+                item.answer = item.explanation = ""
+    return render(req.model_copy(update={"output": ext})).body
+
+
+def safe(name):
+    return re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", name)[:72].strip(". ") or "资料"
+
+
+def bundle(space):
+    if not space.files:
+        raise HTTPException(409, "请先添加文件。")
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as archive:
+        for i, f in enumerate(space.files, 1):
+            if f.imported:
+                archive.writestr(f"{i:02d}-{safe(f.name)}.{f.imported}",base64.b64decode(f.content))
+                continue
+            for ext in (["pdf","docx"] if f.format == "both" else [f.format]):
+                archive.writestr(f"{i:02d}-{safe(f.name)}.{ext}", output(space, f, ext))
+    return buf.getvalue()
+
+
+@router.get("/{key:int}/file/{fid}/{ext}")
+def download(key: int, fid: str, ext: Literal["pdf","docx","pages","png","jpg"]):
+    with database() as db:
+        space = load(db, key)
+    f = next((f for f in space.files if f.id == fid), None)
+    if not f:
+        raise HTTPException(404, "未找到文件")
+    data = output(space, f, "pdf" if ext == "pages" else ext)
+    if ext == "pages":
+        with LOCK, pymupdf.open(stream=data, filetype="pdf") as doc:
+            return {"pages": len(doc)}
+    return Response(data, media_type="application/pdf" if ext=="pdf" else "application/octet-stream",
+                    headers={"Cache-Control":"no-store"})
+
+
+@router.get("/{key:int}/page/{fid}/{page:int}")
+def page_image(key: int, fid: str, page: int):
+    with database() as db:
+        space = load(db, key)
+    f = next((f for f in space.files if f.id == fid), None)
+    if not f:
+        raise HTTPException(404, "未找到原文件")
+    data = output(space, f, "pdf")
+    with LOCK, pymupdf.open(stream=data, filetype="pdf") as doc:
+        if doc.needs_pass:
+            raise HTTPException(422, "请先解除文件密码后重新导入。")
+        if not 1 <= page <= len(doc):
+            raise HTTPException(422, f"《{f.name}》共 {len(doc)} 页，请更改取材页码。")
+        scale = min(135/72,2000/max(doc[page-1].rect.width,doc[page-1].rect.height))
+        return Response(doc[page-1].get_pixmap(matrix=pymupdf.Matrix(scale,scale)).tobytes(), media_type="image/png",
+                        headers={"Cache-Control":"no-store"})
+
+
+class Proposal(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    kind: Kind
+    instruction: str
+    parent: str = ""
+    format: Format = "pdf"
+
+
+class Plan(BaseModel):
+    audience: str
+    goal: str
+    files: list[Proposal] = Field(min_length=1, max_length=40)
+
+
+class Task(BaseModel):
+    key: int
+    version: int
+    action: Literal["plan", "write", "copy", "images"]
+    file: str = ""
+    draft: Plan | None = None
+    brief: Brief | None = None
+    changes: list[str] = Field(default_factory=list, max_length=20)
+
+
+async def ask(prompt, context, schema):
+    raw = await service.invoke(service.config("ai"), [
+        {"role":"system","content":prompt + "\n只返回一个合法 JSON 对象。"},
+        {"role":"user","content":json.dumps(context, ensure_ascii=False)}
+    ])
+    try:
+        return schema.model_validate_json(raw[raw.index("{"):raw.rindex("}")+1])
+    except ValueError as exc:
+        raise HTTPException(422, "AI 输出的结构不完整，请调整要求后重试。原有内容已保留。") from exc
+
+
+@router.post("/ideas")
+async def ideas(req: IdeaRequest):
+    result = await ask("""你是小红书教育类数字商品选题编辑。根据用户给出的教育领域、购买人群、使用场景、资料形式和偏好，
+提出4个不同的原创商品创意，让买家一眼看懂用途。空白条件由你发挥，不局限于学科教辅。
+每个创意针对具体的生活或教学时刻，说清使用者遇到的困难、为何愿意付费、购买后立刻能做什么。
+用不同使用方法、场景或内容结构形成差异，避免仅替换年龄和天数。避开 exclude 中已经出现过的选题。
+交付物以能用 PDF、Word 制作的原创练习、卡片、表格、脚本、手册等为主，不依赖视频、实物或他人版权。
+hook 写一条可以用真实内页演示的笔记切入点。不要虚构销量、市场趋势、体验、权威背书或效果承诺。
+仅生成创意，不展开制作正文。每个字段为简短中文字符串，商品名不超过20字，其他字段各不超过60字。
+格式 {"ideas":[{"title":"商品名称","audience":"购买者和使用者","need":"场景与付费理由","contents":"具体交付内容及用法","hook":"小红书展示角度"}]}""",
+                       req.model_dump(), Ideas)
+    seen = set(req.exclude)
+    fresh = []
+    for idea in result.ideas:
+        idea.title = idea.title.strip()
+        if idea.title and idea.title not in seen:
+            fresh.append(idea)
+            seen.add(idea.title)
+    if not fresh:
+        raise HTTPException(422, "这次没有新的选题，请换个场景或补充偏好。")
+    return Ideas(ideas=fresh)
+
+
+async def plan(context):
+    prompt = """你是教育商品策划。根据商品名称和实际用途设计原创、可打印的交付文件。仅保留有明确使用价值的内容，不凑数量、不加赠品或营销材料。
+专题复习按知识点、题型或能力组织，突出重点、方法和典型例题。其他商品按自身使用场景组织，不照搬复习结构。不得自行设定周期、每日任务、打卡或奖励。
+返回 {"audience":"适用对象","goal":"核心目标和内容大纲","files":[{"name":"文件名不含扩展名","kind":"document","instruction":"具体内容、重点和适用难度","parent":"","format":"pdf"}]}。
+kind 可选 document(讲解、范例等)、exercise(带答案的练习原稿)、mono(同题黑白版)、answers(从练习提取答案)。仅在需要独立答案时安排 answers。
+先列原稿，mono 和 answers 的 parent 必须填对应原稿的完整文件名，其他留空。文件名唯一。format 取 pdf/docx/both。
+已有文件仅用于避免重复，不继承其结构。"""
+    brief = context["策划要求"]
+    requests = [context["商品"], brief.get("goal",""), brief.get("extra",""), *context.get("调整记录", [])]
+    def wants(pattern):
+        for clause in reversed(re.split(r"[，。；,;\n]", "\n".join(requests))):
+            if re.search(pattern, clause):
+                return not re.search(r"不要|不需要|无需|取消|去掉|删除|去除|不用|不含|不加|不按|不做|移除|不再|不设|别加|不安排", clause)
+        return False
+
+    schedule = r"(?:第\s*)?[零一二三四五六七八九十百两\d]+\s*天|每日|每天|按天|日练|按日|逐日|第\s*[\d一二三四五六七八九十]+\s*日|日打卡|(?i:Day\s*\d+)"
+    timed = wants(schedule)
+    if timed:
+        prompt += "\n用户指定的按天训练可按日组织，完整覆盖指定周期，每份练习不超过10天，写明实际起止天数和每日题量。"
+    else:
+        prompt += "\n全案按内容主题组织，文件名、大纲、制作说明和答案均不得出现按日编排或周期任务。"
+    extras = {"tracker": "打卡|签到", "award": "证书|奖状"}
+    allowed = {kind for kind, pattern in extras.items() if wants(pattern)}
+    if "tracker" in allowed:
+        prompt += "\n允许 tracker（打卡表），写明用户指定的总天数。"
+    if "award" in allowed:
+        prompt += "\n允许 award（证书）。"
+    if "当前草案" in context:
+        prompt += "\n根据调整记录最后一条微调当前草案，最新要求优先。只修改涉及的部分，保留其他文件的文字、顺序、格式及关联，同步更新大纲、引用和配套答案。返回完整方案。"
+    low, high = brief.get("minFiles") or 1, brief.get("maxFiles") or 40
+    target = f"{low} 份" if low == high else f"{low} 至 {high} 份"
+    if brief.get("minFiles") or brief.get("maxFiles"):
+        prompt += (f"\n本次 files 必须为 {target}，此范围优先于商品规模和文字要求。"
+                   "已有文件不计入，独立答案、黑白版各计一份，双格式仍计一份。按主题合理合并或拆分，避免重复或添加无关附件。")
+    # Avoid seeding a fresh proposal with the previous plan's detailed instructions.
+    context = dict(context, 文件清单=[row[0] for row in context.get("文件清单", [])
+                                    if timed or not re.search(schedule, row[0], re.I)])
+    for attempt in range(2):
+        data = await ask(prompt, context, Plan)
+        data.files = [p for p in data.files if not any(
+            k not in allowed and (p.kind == k or re.search(pattern, p.name))
+            for k, pattern in extras.items())]
+        content = "\n".join([data.goal, data.audience, *(p.name+"\n"+p.instruction for p in data.files)])
+        count = len(data.files)
+        if (low <= count <= high and (timed or not re.search(schedule, content, re.I))
+                and not any(k not in allowed and re.search(pattern, content)
+                            for k, pattern in extras.items())):
+            break
+        if attempt:
+            if not low <= count <= high:
+                raise HTTPException(422, f"要求 {target}，AI 返回 {count} 份有效文件。已保留原方案，请调整要求或重试。")
+            raise HTTPException(422, "AI 方案仍含未要求的日程或附件，已拦截。请重试，原方案已保留。")
+        if not low <= count <= high:
+            prompt += f"\n上次返回 {count} 份有效文件。请按主题{'细分' if count < low else '合并'}为 {target}，核对总数后返回。"
+        prompt += "\n上次结果不符合要求。仅输出核心资料，删除所有未经用户要求的日程、附加表格及奖励内容，连同相关说明一起删除。"
+    files = []
+    names = {}
+    seen = set()
+    for p in data.files:
+        if not p.name.strip() or p.name in seen or (p.kind in ("answers","mono") and p.parent not in names):
+            raise HTTPException(422, "AI 文件名重复或派生关系不完整，请重新策划。")
+        seen.add(p.name)
+        f = File(id=uuid.uuid4().hex, **p.model_dump(exclude={"parent"}),
+                 parent=names.get(p.parent,"") if p.kind in ("answers","mono") else "")
+        files.append(f)
+        if not f.parent:
+            names[p.name] = f.id
+    return dict(goal=data.goal, audience=data.audience, files=files)
+
+
+def day_range(f):
+    if f.kind != "exercise":
+        return None
+    for text in [f.name, f.instruction]:
+        match = re.search(r"(?:第\s*)?(\d{1,3})\s*天?\s*[-~～至—–－到]\s*第?\s*(\d{1,3})\s*天", text)
+        if match:
+            start, end = map(int, match.groups())
+            if 1 <= start <= end:
+                return start, end
+        total = re.search(r"(?<![第\d])(\d{1,3})\s*天",text)
+        if total and int(total[1]) > 0:
+            return 1,int(total[1])
+    return None
+
+
+def daily_count(f):
+    match = re.search(r"每(?:天|日|页)\s*(?:\d+\s*页\s*[,，、]?\s*)?(\d+)\s*(?:道|个)?题",f.instruction)
+    return int(match[1]) if match else None
+
+
+async def write(context, f, days=None):
+    if f.kind == "tracker":
+        match = re.search(r"(\d{1,3})\s*[天日]", f.instruction + " " + context["商品"])
+        if not match:
+            raise HTTPException(422, "请在打卡表的制作要求中注明实际天数。")
+        days = max(1,min(int(match[1]),366))
+        material = Material(title=f.name, sections=[dict(heading="姓名 __________    开始日期 __________",
+            columns=["日期","完成","用时","我的发现"], items=[dict(text=f"第 {d} 天", cells=["□","____ 分","_____________"]) for d in range(1, days+1)])])
+    elif f.kind == "award":
+        material = Material(title=f.name, sections=[dict(heading="荣誉证书", items=[
+            dict(text="亲爱的 __________ ：\n\n祝贺你完成《"+context["商品"]+"》！\n\n每一次认真尝试，都值得为自己鼓掌。\n\n颁发人 __________       日期 __________")])])
+    else:
+        prompt = service.FORMAT + """
+只制作指定文件，不重复计划中其他文件。原创、适龄、可直接使用。按该文件的主题和内容自然分节，不自行安排天数、打卡或证书。
+exercise 每条必须写具体问题、独立的 answer 和 explanation。题干不能泄露答案，避免只能通过颜色判断的题目。
+需要图片的幼儿活动可在 section.pictures 选择下列已有图卡名称，最多6个。不可要求观察并不存在的图片。""" + "、".join(ART)
+        if days:
+            first,last=days
+            count=daily_count(f)
+            prompt += f"""
+当前是分批制作。全套要求只供参考，本次严格只生成第{first}至第{last}天，共{last-first+1}个 sections。
+各节 heading 必须以“第N天”开头，N 使用实际阿拉伯数字日期，从{first}开始连续编号。
+不生成附页、答案章节、封面、说明或其他天。每题放在独立 item 内，答案只放 answer，解析只放 explanation。"""
+            if count:
+                prompt += f"每天严格 {count} 条 items。"
+            context = dict(context, 本批日期=list(range(first,last+1)), 前批主题=[s.heading for s in f.partial[-3:]])
+        material = await ask(prompt, dict(context, 本次文件=f.name, 类型=f.kind, 要求=f.instruction), Material)
+        if any(pic not in ART for section in material.sections for pic in section.pictures):
+            raise HTTPException(422,"原稿包含尚未提供的图卡，请重新制作。")
+        interval = days or day_range(f)
+        if interval:
+            start,end=interval
+            if end-start+1 != len(material.sections):
+                raise HTTPException(422, f"计划 {end-start+1} 天，模型返回 {len(material.sections)} 节，请重试。")
+            if days:
+                for day, section in enumerate(material.sections,start):
+                    if not re.match(rf"^\s*第\s*0*{day}\s*天",section.heading):
+                        raise HTTPException(422,f"第 {day} 天的标题日期缺失或顺序错误。")
+                    if count and len(section.items)!=count:
+                        raise HTTPException(422,f"第 {day} 天需要 {count} 题，模型返回 {len(section.items)} 题。")
+        if f.kind == "exercise" and any(not i.answer.strip() for s in material.sections for i in s.items):
+            raise HTTPException(422, "练习缺少答案，请重试。")
+    material.title = f.name
+    mode = "幼儿早教" if any(s.pictures for s in material.sections) else "复习资料"
+    return Render(mode=mode, material=material, output="pdf", teacher=False, color=True)
+
+
+class BatchRequest(BaseModel):
+    key: int
+    version: int
+    file: str
+    days: int = Field(default=2,ge=1,le=5)
+
+
+@router.post("/batch")
+async def make_batch(body: BatchRequest):
+    with database() as db:
+        space = load(db,body.key)
+        title = get(db,body.key)["title"]
+    if space.version != body.version:
+        raise HTTPException(409,"商品已在其他页面更新，请刷新后重试。")
+    f = next((v for v in space.files if v.id==body.file and not v.parent and not v.imported),None)
+    if not f:
+        raise HTTPException(404,"未找到可制作的原稿。")
+    span = day_range(f)
+    days = None
+    label = "整份"
+    if span:
+        start = span[0]+len(f.partial)
+        if start > span[1]:
+            raise HTTPException(409,"分批记录与制作要求不符，请调整文件要求。")
+        days = start,min(span[1],start+body.days-1)
+        label = f"第{days[0]}–{days[1]}天"
+    context = {"商品":title,"策划要求":space.brief.model_dump(),
+               "其他原稿":[d.name for d in space.files if d.id!=f.id and not d.parent]}
+    trace = uuid.uuid4().hex[:8]
+    tag = f"workshop ref={trace} SG{body.key:04d} file={f.name!r} batch={label}"
+    started = time.monotonic()
+    log.info("%s started",tag)
+    try:
+        result = await write(context,f,days)
+        sections = [*f.partial,*result.material.sections] if days else result.material.sections
+        if days and days[1]<span[1]:
+            f.partial = sections
+        else:
+            result.material.sections = sections
+            if any(s.pictures for s in sections):
+                result.mode = "幼儿早教"
+            result.material.check_size(result.mode)
+            f.previous = f.source or f.previous
+            f.source = result
+            f.partial = []
+            for entry in space.files:
+                if entry.id==f.id or entry.parent==f.id:
+                    entry.approved=False
+        f.error = ""
+    except (HTTPException,ValueError) as exc:
+        message = exc.detail if isinstance(exc,HTTPException) else "生成内容未通过排版校验，请缩小单份文件范围。"
+        code = getattr(exc,"status_code",422)
+        f.error = f"{label} · {message}（记录号 {trace}）"
+        cause=exc.__cause__ or exc.__context__ or exc
+        log.warning("%s status=%d elapsed=%.2fs type=%s detail=%s",tag,code,
+                    time.monotonic()-started,type(cause).__name__,message)
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        store(db,body.key,space)
+    if not f.error:
+        log.info("%s status=200 elapsed=%.2fs sections=%d",tag,time.monotonic()-started,len(sections))
+    return {"space":space,"more":bool(f.partial) and not f.error,"error":f.error}
+
+
+@router.post("/task")
+async def task(body: Task):
+    with database() as db:
+        space = load(db, body.key)
+        title = get(db, body.key)["title"]
+    if space.version != body.version:
+        raise HTTPException(409, "商品已更新，请刷新后重试。")
+    context = {"商品":title, "策划要求":space.brief.model_dump(),
+               "文件清单":[[f.name,f.instruction,f.format] for f in space.files]}
+    if body.action == "plan":
+        if body.draft:
+            if body.brief:
+                context["策划要求"] = body.brief.model_dump()
+            if not body.changes or not body.changes[-1].strip():
+                raise HTTPException(422, "请填写调整要求。")
+            context.update(当前草案=body.draft.model_dump(), 调整记录=body.changes)
+        return await plan(context)
+    if body.action in ("copy","images"):
+        context["真实内容"] = [[f.id,f.name, f.imported or [s.heading for s in source_for(space,f).material.sections][:35]] for f in space.files]
+        if body.action=="images":
+            class Suggestions(BaseModel):
+                posters: list[Poster] = Field(min_length=1,max_length=9)
+            ideas=await ask("""按真实文件规划商品宣传图，简洁且有区别，通常2至4张，按需增减，无需凑数。
+返回 {"posters":[{"title":"短标题","subtitle":"短卖点","theme":"blue","takes":[{"file":"真实内容中第一个字段的完整编号","page":1}]}]}。
+第一张是课本封面主图，title 写简短书名，subtitle 写一句内容特点，takes 为空数组。后续为附图，每图可关联0至4份资料，只用第1页，禁止选择导入的docx，theme取blue、green、peach。禁止编造数据和效果。""",context,Suggestions)
+            valid={f.id for f in space.files if f.imported!="docx"}
+            for poster in ideas.posters:
+                poster.takes=[Take(file=t.file) for t in poster.takes if t.file in valid]
+            return ideas
+        result=await ask("""根据实际资料生成商品上架文案和3篇不同角度的小红书笔记。不得编造使用经历、效果、文件、页数或身份。
+返回 {"headline":"20字以内商品名","description":"适用对象、真实清单、使用方法、电子版购买须知","notes":[{"angle":"角度","title":"笔记标题","body":"完整正文","tags":"#话题"}]}""",context,Copy)
+        result.headline=result.headline[:20]
+        return result
+    f = next((f for f in space.files if f.id == body.file and not f.parent), None)
+    if not f:
+        raise HTTPException(404, "找不到独立原稿")
+    return await write(context, f)
+
+
+class Assets(BaseModel):
+    images: list[str] = Field(max_length=9)
+    marketing: Copy
+
+
+@router.post("/assets")
+def assets(data: Assets):
+    buf=io.BytesIO()
+    with zipfile.ZipFile(buf,"w",zipfile.ZIP_DEFLATED) as archive:
+        for i, png in enumerate(data.images,1):
+            try:
+                img=base64.b64decode(png,validate=True)
+                if not img.startswith(b"\x89PNG\r\n\x1a\n"):
+                    raise ValueError
+            except ValueError:
+                raise HTTPException(422,"宣传图片无效")
+            archive.writestr(f"商品宣传图/{i:02}.png",img)
+        m=data.marketing
+        if m.headline or m.description:
+            archive.writestr("上架信息/商品详情.txt","\n".join([m.headline,m.price,m.description]))
+        for i,n in enumerate(m.notes,1):
+            archive.writestr(f"推广文案/{i:02}-{safe(n.angle)}.txt","\n\n".join([n.title,n.body,n.tags]))
+    return Response(buf.getvalue(),media_type="application/zip")

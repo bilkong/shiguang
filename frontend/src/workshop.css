@@ -1,0 +1,197 @@
+.shopActions,
+.workTabs,
+.fileTools,
+.take {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.work,
+.work * {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.workHead.panel {
+  margin-bottom: 16px;
+  padding-bottom: 0;
+  background: linear-gradient(112deg, #fff 25%, #edf5ff);
+}
+.workHead h2 {
+  margin: 6px 0 14px;
+  font-size: 22px;
+}
+.meter {
+  height: 5px;
+  background: #e3ecf7;
+  border-radius: 10px;
+}
+.meter i {
+  display: block;
+  height: 100%;
+  border-radius: 10px;
+  background: #29a58a;
+}
+.workTabs {
+  margin-top: 10px;
+  gap: 18px;
+}
+.workTabs button {
+  font-size: 14px;
+  padding: 12px 0;
+  color: #536983;
+  border-bottom: 3px solid transparent;
+}
+.workTabs button[aria-pressed="true"] {
+  color: var(--blue);
+  border-color: var(--blue);
+  font-weight: 700;
+}
+.work > .error,
+.work > [role="status"]:not(:empty) {
+  margin: 12px 0;
+  padding: 12px;
+  background: #fff;
+  border-radius: 12px;
+}
+.fileCard,
+.planLine {
+  border-top: 1px solid #e0e9f3;
+  padding: 18px 0 12px;
+}
+.fileCard .between {
+  gap: 12px;
+}
+.fileCard .between small {
+  flex: none;
+  font-size: 12px;
+  background: #edf2f8;
+  padding: 3px 9px;
+  border-radius: 9px;
+}
+.fileCard small.ready {
+  background: #e6f7ef;
+  color: #16816b;
+}
+.fileCard > small {
+  display: block;
+  margin: 4px 0 8px;
+  font-size: 13px;
+}
+.fileTools {
+  gap: 14px;
+}
+.fileTools button,
+.fileTools a {
+  font-size: 13px;
+  gap: 4px;
+  margin: 0;
+  color: #295fae;
+}
+.fileDraft,
+.workEmpty {
+  padding: 18px;
+  background: #f4f8fe;
+  border-radius: 14px;
+  margin-top: 16px;
+}
+.workEmpty {
+  text-align: center;
+  padding: 42px 10px;
+}
+.workEmpty h3 {
+  border: 0;
+  margin: 0;
+}
+.posterGrid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 18px;
+}
+.posterGrid canvas {
+  width: 100%;
+  border-radius: 12px;
+}
+.posterGrid [type="checkbox"] {
+  display: inline;
+  width: auto;
+}
+.take {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 68px 20px;
+  gap: 5px;
+}
+.work .panel:first-child + section {
+  margin-top: 12px;
+}
+.delivery:has(.preview-workspace) .panel p {
+  font-size: 13px;
+}
+@media (max-width: 980px) {
+  .workTabs {
+    gap: 10px;
+  }
+  .posterGrid {
+    grid-template-columns: 1fr;
+  }
+  .workTabs button {
+    font-size: 13px;
+  }
+}
+@media (max-width: 760px) {
+  .workTabs {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+  }
+  .workTabs button {
+    flex-shrink: 0;
+  }
+  .work .fields {
+    grid-template-columns: 1fr;
+  }
+  .shopActions {
+    gap: 8px;
+  }
+}
+.work .logoSetting {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 12px 0;
+}
+.work .logoSetting input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--blue);
+}
+.work .logoSetting small {
+  font-weight: 400;
+  font-size: 12px;
+}
+.planChat {
+  margin: 16px 0;
+  padding: 16px;
+  border: 1px solid #d7e5fc;
+  border-radius: 14px;
+  background: #f5f9ff;
+}
+.planChat textarea {
+  margin: 12px 0 8px;
+  width: 100%;
+  resize: vertical;
+  background: white;
+}
+.planChat summary, .planChat button:not(.primary) {
+  color: var(--blue);
+  cursor: pointer;
+  font-size: 14px;
+}
+.planChat small {
+  color: #536983;
+}
+.planChat .between {
+  flex-wrap: wrap;
+  gap: 8px;
+}

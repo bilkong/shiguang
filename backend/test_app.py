@@ -125,12 +125,74 @@ class Tests(unittest.TestCase):
         for path in ("/api/missing", "/assets/missing.js", "/missing"):
             self.assertEqual(self.c.get(path).status_code, 404)
 
+    def test_targeted_revision(self):
+        payload = dict(mode="智能出卷", material=sample, instruction="把第2题改简单些",
+                       history=[dict(instruction="看看题目", reply="可以修改")])
+        def revise(**result):
+            with patch.object(service, "config", return_value={}), patch.object(
+                service, "invoke", AsyncMock(return_value=json.dumps(result))
+            ) as call:
+                response = self.c.post("/api/revise", json=payload)
+                context = json.loads(call.await_args.args[1][1]["content"])
+                self.assertEqual(context["最近对话"], payload["history"])
+                self.assertEqual(context["当前资料"]["sections"][0]["items"][1]["编号"], 2)
+                return response
+
+        changed = revise(reply="已调整", items={"2": dict(text="一加一等于几？", answer="2",
+                            explanation="1+1=2", figure=None)})
+        self.assertEqual(changed.status_code, 200)
+        items = changed.json()["material"]["sections"][0]["items"]
+        self.assertEqual(items[0]["text"], sample["sections"][0]["items"][0]["text"])
+        self.assertEqual(items[1]["score"], 50)
+        self.assertIsNone(items[1]["figure"])
+        self.assertEqual(items[1]["answer"], "2")
+        self.assertIsNone(revise(reply="请指定题号").json()["material"])
+        for change in ({"2": {"score": 10}}, {"0": {"text": "错位"}}, {"1": {"answer": ""}}):
+            self.assertEqual(revise(reply="修改", items=change).status_code, 422)
+
     def test_settings(self):
         cfg = dict(name="ai", url="https://example.com/v1", key="secret", model="test")
         self.assertTrue(self.c.post("/api/settings", json=cfg).json()["hasKey"])
         self.assertNotIn("secret", self.c.get("/api/settings").text)
         cfg.update(url="https://example.org/v1", key="")
         self.assertFalse(self.c.post("/api/settings", json=cfg).json()["hasKey"])
+
+    def test_search_options(self):
+        import asyncio
+        from .search import normalize, search_with_fallback
+
+        def settings():
+            return self.c.get("/api/settings").json()["search"]
+
+        self.assertEqual(settings()["provider"], "openwebsearch")
+        legacy = dict(name="search", url="https://api.tavily.com/search", key="saved-key")
+        self.c.post("/api/settings", json=legacy)
+        self.assertEqual(settings()["provider"], "tavily")
+        options = dict(provider="openwebsearch", engines=["baidu"], limit=3, fallback=True)
+        local = dict(name="search", url="", options=options)
+        response = self.c.post("/api/settings", json=local)
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn("saved-key", response.text)
+        self.assertEqual(service.config("search")["key"], "saved-key")
+        self.assertEqual(settings()["engines"], ["baidu"])
+        with patch.object(service, "open_search", AsyncMock(return_value=[])) as engine:
+            self.assertEqual(self.c.post("/api/test", json=local).status_code, 422)
+            engine.assert_awaited_once_with("小学数学 分数 教学设计", ["baidu"], 3)
+        refs = normalize([dict(url="https://example.org", description="分数")] * 2, 3)
+        self.assertEqual(len(refs), 1)
+        self.assertEqual(refs[0]["content"], "分数")
+        for provider in ("tavily", "openwebsearch"):
+            cfg = dict(options, provider=provider)
+            fake = AsyncMock(side_effect=[service.HTTPException(502, "failed"), refs])
+            self.assertEqual(asyncio.run(search_with_fallback(cfg, "数学", fake)), refs)
+            self.assertEqual(fake.await_args_list[0].args[0]["provider"], provider)
+            self.assertNotEqual(fake.await_args_list[1].args[0]["provider"], provider)
+            fake = AsyncMock(return_value=[])
+            with self.assertRaises(service.HTTPException):
+                asyncio.run(search_with_fallback(dict(cfg, fallback=False), "数学", fake))
+            self.assertEqual(fake.await_count, 1)
+        local["options"]["engines"] = []
+        self.assertEqual(self.c.post("/api/settings", json=local).status_code, 422)
 
     def test_generate(self):
         import json
@@ -152,8 +214,9 @@ class Tests(unittest.TestCase):
             extra="",
         )
         for mode in service.TASKS:
+            replies = [json.dumps(sample)] if mode == "复习资料" else ["无效", json.dumps(sample)]
             with patch.object(
-                service, "invoke", AsyncMock(side_effect=["无效", json.dumps(sample)])
+                service, "invoke", AsyncMock(side_effect=replies)
             ):
                 self.assertEqual(
                     self.c.post("/api/generate", json=dict(req, mode=mode)).status_code,
@@ -262,6 +325,155 @@ class Tests(unittest.TestCase):
         self.assertEqual(
             r.json()["sources"], [{"title": "参考材料", "url": "https://example.com/a"}]
         )
+
+    def test_concise_review(self):
+        import httpx
+        from functools import partial
+        from .review_limits import MAX_RAW, MAX_TOKENS, concise_review
+
+        req = dict(mode="复习资料", grade="八年级", subject="语文", edition="统编版",
+                   volume="上册", scope="全册", kind="期末", score=100,
+                   difficulty="适中", online=False, extra="")
+        item = dict(text="重点", answer="答案", explanation="解析")
+        section = dict(heading="考点", items=[item] * 3)
+        def result(sections):
+            return json.dumps(dict(title="速记", sections=sections), ensure_ascii=False)
+        doc, reduced = concise_review(result([section] * 31))
+        self.assertFalse(reduced)
+        self.assertEqual(len(doc.sections), 31)
+        doc, reduced = concise_review(result([dict(section, items=[item] * 81)]))
+        self.assertFalse(reduced)
+        self.assertEqual(len(doc.sections[0].items), 81)
+        from .models import Render
+        for sections in ([section] * 31, [dict(section, items=[item] * 81)]):
+            args = dict(material=dict(title="速记", sections=sections), color=True, teacher=False, output="pdf")
+            Render(mode="复习资料", **args)
+            with self.assertRaisesRegex(ValueError, "资料小节或条目过多"):
+                Render(mode="智能出卷", **args)
+        large = dict(heading="考点", columns=["词", "义"], items=[dict(item, cells=["字" * 1500])] * 15)
+        doc, reduced = concise_review(result([large]))
+        self.assertTrue(reduced)
+        self.assertEqual(len(doc.sections[0].items), 14)
+        self.assertEqual(doc.sections[0].items[-1].explanation, "解析")
+        truncated = result([large]).split('}, {')[0] + '}, {"text":"未完成'
+        doc, reduced = concise_review(truncated)
+        self.assertTrue(reduced)
+        self.assertEqual(len(doc.sections[0].items), 1)
+        self.assertEqual(doc.sections[0].items[0].cells, ["字" * 1500])
+
+        topics = ["字词", "诗歌", "文言文", "现代文", "写作"]
+        parts = [json.dumps(dict(title="全册", batches=topics, sections=[
+            dict(heading=t, items=[dict(text="字" * 4000)])])) for t in topics]
+        with patch.object(service, "config", return_value=dict(url="mock", model="test")), patch.object(
+            service, "invoke", AsyncMock(side_effect=parts + [parts[0], TimeoutError()])
+        ) as model:
+            events = self.c.post("/api/generate/stream", json=req).text.splitlines()
+            full = json.loads(events[-1])["result"]
+            self.assertFalse(full["reduced"])
+            self.assertEqual([s["heading"] for s in full["material"]["sections"]], topics)
+            self.assertEqual(sum(len(s["items"][0]["text"]) for s in full["material"]["sections"]), 20000)
+            self.assertEqual(model.await_count, 5)
+            partial_doc = self.c.post("/api/generate", json=req).json()
+            self.assertTrue(partial_doc["reduced"])
+            self.assertEqual(len(partial_doc["material"]["sections"]), 1)
+
+        calls = []
+        class Endless(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                for chunk in [result([section])[:-2] + ',{"heading":"过长', "字" * MAX_RAW]:
+                    event = {"choices": [{"delta": {"content": chunk}}]}
+                    yield ("data: " + json.dumps(event) + "\n\n").encode()
+                raise AssertionError("continued reading after limit")
+
+        def provider(request):
+            body = json.loads(request.content)
+            calls.append(body)
+            if body.get("stream"):
+                return httpx.Response(200, stream=Endless())
+            return httpx.Response(200, json={"choices": [{"message": {"content": "无效"}}]})
+
+        with patch.object(service, "config", return_value=dict(url="https://example.org", model="test", key="")), patch.object(
+            service.httpx, "AsyncClient", partial(httpx.AsyncClient, transport=httpx.MockTransport(provider))
+        ):
+            events = self.c.post("/api/generate/stream", json=req).text.splitlines()
+            final = json.loads(events[-1])["result"]
+            self.assertTrue(final["reduced"])
+            self.assertEqual(len(final["material"]["sections"]), 1)
+            self.assertEqual(self.c.post("/api/generate", json=req).status_code, 422)
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(all(c["max_tokens"] == MAX_TOKENS for c in calls))
+        with patch.object(service, "config", return_value=dict(url="mock", model="test")), patch.object(
+            service, "invoke", AsyncMock(side_effect=TimeoutError)
+        ) as model:
+            self.assertEqual(self.c.post("/api/generate", json=req).status_code, 504)
+            model.assert_awaited_once()
+
+    def test_review_layout(self):
+        from docx import Document
+        row = dict(text="通假字", cells=["略无阙处", "阙同**缺**，空隙。"])
+        section = dict(heading="文言现象", caption="字词对照", columns=["类型", "例句", "说明"],
+                       items=[row] * 55)
+        doc = dict(title="期末复习", sections=[section])
+        req = dict(mode="复习资料", grade="八年级", subject="语文", edition="统编版",
+                   volume="上册", scope="文言文", kind="期末", score=100,
+                   difficulty="适中", online=False, extra="")
+        with patch.object(service, "config", return_value={"url":"mock", "model":"mock"}), patch.object(
+            service, "invoke", AsyncMock(side_effect=[json.dumps(doc), json.dumps(sample)])
+        ) as model:
+            generated = self.c.post("/api/generate", json=req)
+            self.assertEqual(generated.status_code, 200)
+            self.assertFalse(generated.json()["reduced"])
+            self.assertEqual(len(generated.json()["material"]["sections"][0]["items"]), 55)
+            self.assertIn("文言现象", model.await_args.args[1][0]["content"])
+            self.assertEqual(self.c.post("/api/generate", json=dict(req, reviewLayout="text")).status_code, 200)
+            self.assertIn("纯文本", model.await_args.args[1][0]["content"])
+        settings = dict(mode="复习资料", material=doc, teacher=False, color=True)
+        def render(output, **overrides):
+            response = self.c.post("/api/render", json=dict(settings, output=output, **overrides))
+            self.assertEqual(response.status_code, 200)
+            return response.content
+        word = Document(io.BytesIO(render("docx")))
+        self.assertEqual(word.tables[0].cell(1, 2).text, "阙同缺，空隙。")
+        self.assertIn("tblHeader", word.tables[0]._tbl.xml)
+        self.assertIn("B42318", word.tables[0]._tbl.xml)
+        plain = Document(io.BytesIO(render("docx", reviewLayout="text")))
+        self.assertFalse(plain.tables)
+        self.assertIn("【说明】阙同缺，空隙。", plain.paragraphs[2].text)
+        with fitz.open(stream=render("pdf"), filetype="pdf") as pdf:
+            self.assertGreater(len(pdf), 1)
+            self.assertTrue(all("例句" in page.get_text() for page in pdf))
+            self.assertEqual(sum(page.get_text().count("略无阙处") for page in pdf), 55)
+
+    def test_mixed_review_revision(self):
+        from .documents import rows
+        from .models import Render
+
+        plain = dict(heading="阅读方法", items=[dict(text="先找动词。")])
+        table = dict(heading="字词辨析", columns=["原句", "释义"],
+                     items=[dict(text="略无阙处", cells=["完全没有空隙。"])])
+        doc = dict(title="复习", sections=[plain, table, plain])
+        def tables(material, layout="smart"):
+            req = Render(material=material, mode="复习资料", color=True, teacher=False,
+                         output="pdf", reviewLayout=layout)
+            return [text for kind, text, _ in rows(req) if kind == "table"]
+        self.assertEqual(tables(doc), ["表 1　字词辨析"])
+        self.assertEqual(len(tables(doc, "table")), 3)
+        self.assertFalse(tables(doc, "text"))
+        def revise(layout, change):
+            with patch.object(service, "config", return_value={}), patch.object(
+                service, "invoke", AsyncMock(return_value=json.dumps(dict(reply="已改", sections=change)))
+            ):
+                response = self.c.post("/api/revise", json=dict(mode="复习资料", material=doc,
+                                       reviewLayout=layout, instruction="只改指定小节"))
+                self.assertEqual(response.status_code, 200)
+                return response.json()
+        result = revise("table", {"2": {"reviewStyle": "text"}})
+        self.assertEqual(result["reviewLayout"], "smart")
+        self.assertEqual(len(tables(result["material"])), 2)
+        self.assertEqual(result["material"]["sections"][1]["items"][0]["cells"], ["完全没有空隙。"])
+        result = revise("text", {"1": {"reviewStyle": "table", "columns": ["步骤", "做法"],
+                                      "items": [{"text": "第一步", "cells": ["先找动词。"]}]}})
+        self.assertEqual(tables(result["material"]), ["表 1　阅读方法"])
 
     def test_multiple_pages(self):
         req = dict(

@@ -31,13 +31,17 @@ import {
   kinds,
   modes,
   samples,
+  chineseReview,
   subjects,
   type Result,
 } from "./data";
 import { custom, editions, recommendation, shenzhen } from "./editions";
 import { Settings } from "./Settings";
+import { Products } from "./Products";
 import { Progress, generateStream, type Step } from "./Progress";
 import { pages, readRoute } from "./routes";
+import { ReviewLayout, type Layout } from "./ReviewLayout";
+import type { Conversation } from "./RevisionChat";
 import "./style.css";
 const Preview = lazy(() => import("./Preview"));
 function Select({
@@ -66,14 +70,17 @@ function App() {
   const location = useLocation();
   const navigate = useNavigate();
   const route = readRoute(location.pathname);
+  const conversations = useRef(new Map<string, Conversation>());
   const id = route?.id ?? -1;
   const previews = useRef(
     new Map<string, { id: number; result: Result; kind: string }>(),
   );
   const cached = route?.preview ? previews.current.get(route.preview) : undefined;
-  const demo = route?.preview === "sample";
+  const [reviewLayout, setReviewLayout] = useState<Layout>("smart");
+  const chineseSample = id === 2 && route?.preview === "chinese";
+  const demo = route?.preview === "sample" || chineseSample;
   const result = demo
-    ? samples[id]
+    ? chineseSample ? chineseReview : samples[id]
     : cached?.id === id
       ? cached.result
       : undefined;
@@ -119,7 +126,8 @@ function App() {
     window.scrollTo(0, 0);
   }, [location.pathname]);
   useEffect(() => {
-    document.title = `${route ? (id < 0 ? "工作台" : modes[id]) : "页面不存在"}${route?.preview ? " · 预览" : ""} · 拾光教研`;
+    document.title = location.pathname === "/products" ? "商品工坊 · 拾光教研" :
+      `${route ? (id < 0 ? "工作台" : modes[id]) : "页面不存在"}${route?.preview ? " · 预览" : ""} · 拾光教研`;
   }, [id, location.pathname]);
   function toggleSettings(tab?: "ai" | "search") {
     const query = new URLSearchParams(location.search);
@@ -163,7 +171,8 @@ function App() {
     navigate(i === -1 ? "/" : pages[i]);
   }
   function preview(data: Result, sample = false) {
-    const key = sample ? "sample" : crypto.randomUUID();
+    const key = sample ? (data === chineseReview ? "chinese" : "sample") : crypto.randomUUID();
+    if (sample) conversations.current.delete(pages[id] + "/preview/" + key);
     if (!sample) previews.current.set(key, { id, result: data, kind });
     navigate(`${pages[id]}/preview/${key}`);
   }
@@ -189,6 +198,7 @@ function App() {
           ? { ...early, mode: modes[id], kind }
           : {
               ...fields,
+              ...(id === 2 ? { reviewLayout } : {}),
               ...(id === 0
                 ? {
                     plan: plan.map((p) => ({
@@ -206,9 +216,11 @@ function App() {
       );
       if (controller.signal.aborted) return;
       setStep((prev) => ({ ...prev, stage: "layout" }));
+      if (id === 2) data.reviewLayout = reviewLayout;
       try {
         const response = await api("render", {
           material: data.material,
+          reviewLayout: data.reviewLayout,
           mode: modes[id],
           color: id !== 0,
           teacher: false,
@@ -259,6 +271,8 @@ function App() {
                 {s}
               </NavLink>
             ))}
+            <NavLink to="/products" aria-disabled={busy} className={({ isActive }) => isActive ? "selected" : ""}
+              onClick={e => { if (busy) e.preventDefault(); }}>商品工坊</NavLink>
           </nav>
           <button className="config" onClick={() => toggleSettings("ai")}>
             <Settings2 size={18} />
@@ -267,7 +281,7 @@ function App() {
         </div>
       </header>
       <main>
-        {!route ? (
+        {location.pathname === "/products" ? <Products /> : !route ? (
           <section className="panel">
             <h2>页面不存在</h2>
             <Link to="/">返回工作台</Link>
@@ -318,9 +332,12 @@ function App() {
           <Suspense fallback={<p>正在加载预览…</p>}>
             <Preview
               key={location.pathname}
+              conversation={conversations.current.get(location.pathname)}
+              remember={(chat) => conversations.current.set(location.pathname, chat)}
               kind={cached?.kind ?? kind}
               id={id}
               result={result}
+              defaultLayout={result.reviewLayout ?? reviewLayout}
               demo={demo}
               back={() => open(id)}
             />
@@ -455,6 +472,9 @@ function App() {
                         />
                       </label>
                       <h3>{["出卷", "备课", "复习"][id]}要求</h3>
+                      {id === 2 && (
+                        <ReviewLayout value={reviewLayout} change={setReviewLayout} />
+                      )}
                       <div className={id === 0 ? "fields three" : ""}>
                         <Select
                           label={["试卷类型", "课时安排", "复习类型"][id]}
@@ -575,7 +595,7 @@ function App() {
                       "课堂流程与互动设计",
                       "板书、作业与课后反思",
                     ],
-                    ["知识点与易错点", "典型例题与解题技巧", "巩固练习与答案"],
+                    ["核心考点与关键方法", "高频易错点辨析", "按需搭配典型例题与解析"],
                     formats[kind as keyof typeof formats],
                   ][id].map((t) => (
                     <div className="item" key={t}>
@@ -594,7 +614,7 @@ function App() {
                   <button
                     className="outline full"
                     disabled={busy}
-                    onClick={() => preview(samples[id], true)}
+                    onClick={() => preview(id === 2 && form.subject === "语文" ? chineseReview : samples[id], true)}
                   >
                     <Eye size={17} />
                     查看本地样例

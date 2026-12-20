@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-labelledby="title">
+  <title id="title">小满学堂 · 捧书的小麦粒</title>
+  <path fill="#E2F6E2" d="M0 0H512V512H0Z"/>
+  <g fill="none" stroke="#253754" stroke-linejoin="round" stroke-linecap="round" stroke-width="10">
+    <path fill="#FFCA69" d="M256 118C320 118 388 177 388 246C388 313 326 340 256 340C186 340 124 313 124 246C124 177 192 118 256 118Z"/>
+    <path fill="#FFE397" stroke="none" d="M256 123C319 123 381 181 381 236C381 290 318 318 256 318C194 318 131 290 131 236C131 181 193 123 256 123Z"/>
+    <path stroke="#FFF7CD" stroke-width="12" d="M163 202Q174 181 195 168"/>
+    <path stroke-width="16" d="M204 217v13M308 217v13"/>
+    <path stroke-width="9" d="M238 236Q256 260 274 236"/>
+    <g fill="#FF8B65" stroke="none">
+      <ellipse cx="174" cy="249" rx="19" ry="11"/>
+      <ellipse cx="338" cy="249" rx="19" ry="11"/>
+    </g>
+    <g stroke-width="8">
+      <path fill="#72CE77" d="M250 126C256 76 301 61 345 72C334 117 297 134 250 126Z"/>
+      <path d="M252 125Q273 107 300 99" stroke-width="7"/>
+      <g transform="translate(250 126) rotate(-52)">
+        <path fill="#FFD044" d="M0-67Q-31-89 0-116Q31-89 0-67Z"/>
+        <path fill="#FFB62E" d="M0-34Q-36-36-31-81Q6-76 0-34Z"/>
+        <path fill="#FFDA52" d="M0-34Q36-36 31-81Q-6-76 0-34Z"/>
+        <path fill="#FFB62E" d="M0 0Q-36-2-31-47Q6-42 0 0Z"/>
+        <path fill="#FFDA52" d="M0 0Q36-2 31-47Q-6-42 0 0Z"/>
+      </g>
+    </g>
+    <path fill="#28B28D" d="M256 331Q184 286 82 290Q70 290 72 304L91 395Q93 406 105 405Q182 399 240 430Q256 440 272 430Q330 399 407 405Q419 406 421 395L440 304Q442 290 430 290Q328 286 256 331Z"/>
+    <path fill="#FF714E" d="M326 383l-1 58 19-15 20 8-4-62Z" stroke-width="8"/>
+    <path fill="#FFFDF2" d="M256 319Q204 267 111 268Q103 268 105 278L123 375Q209 376 256 418Q303 376 389 375L407 278Q409 268 401 268Q308 267 256 319Z"/>
+    <path stroke-width="8" d="M256 321v95"/>
+    <path d="M148 310q39 4 73 25M154 341q27 3 47 15M364 310q-39 4-73 25M358 341q-27 3-47 15" stroke="#67BBA1" stroke-width="10"/>
+    <g fill="#FFE397" stroke-width="9">
+      <path d="M77 316C97 308 115 315 119 334C124 355 108 366 87 367C62 369 54 328 77 316Z"/>
+      <path d="M435 316C415 308 397 315 393 334C388 355 404 366 425 367C450 369 458 328 435 316Z"/>
+    </g>
+    <path stroke="#FF9035" stroke-width="14" d="M138 145l-17-17m-4 51-22-8m279-26 17-17m4 51 22-8"/>
+  </g>
+  <path fill="#28B28D" d="M78 208Q83 234 104 238Q83 243 78 268Q73 243 52 238Q73 234 78 208M434 208Q439 234 460 238Q439 243 434 268Q429 243 408 238Q429 234 434 208"/>
+</svg>

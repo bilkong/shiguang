@@ -14,6 +14,7 @@ from mathml2omml import convert as omml
 from fastapi import HTTPException
 from .service import ROOT
 from .models import Render
+from .review import EMPHASIS, TABLE_CSS, html_table, word_table
 from .exam import heading
 from .layout import PAPER, SPACE, word_layout, impose, margins
 
@@ -99,10 +100,16 @@ def rows(req):
         total = sum(i.score for s in req.material.sections for i in s.items)
         yield "meta", f"班级 __________    姓名 __________    满分 {total} 分", None
     number = 0
+    table_number = 0
     for index, section in enumerate(req.material.sections, 1):
         yield "heading", heading(index, section) if exam else section.heading, None
         if section.passage:
             yield "passage", section.passage, None
+        style = section.reviewStyle if req.reviewLayout == "smart" else req.reviewLayout
+        if req.mode == "复习资料" and (style == "table" or (style == "smart" and section.columns)):
+            table_number += 1
+            yield "table", f"表 {table_number}　{section.caption or section.heading}", section
+            continue
         if (
             req.mode == "幼儿早教"
             and section.pictures
@@ -122,6 +129,11 @@ def rows(req):
             number += 1
             prefix = f"{number}. （{i.score} 分）" if exam else ""
             text = i.text
+            if req.mode == "复习资料" and section.columns:
+                text = "\n".join(
+                    f"【{name}】" + EMPHASIS.sub(r"\1", value)
+                    for name, value in zip(section.columns, [i.text, *i.cells])
+                )
             if i.options:
                 choices = [
                     f"{chr(65 + k)}. {option}" for k, option in enumerate(i.options)
@@ -141,6 +153,28 @@ def rows(req):
                     yield "solution", "解析  " + i.explanation, None
 
 
+def write_text(p, text):
+    for index, chunk in enumerate(MATH.split(text)):
+        if index % 2:
+            try:
+                xml = omml(mathml(chunk)).replace(
+                    "<m:oMath>",
+                    '<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">',
+                    1,
+                )
+                p._p.append(parse_xml(xml))
+                continue
+            except Exception:
+                chunk = "$" + chunk + "$"
+        r = p.add_run(chunk)
+        yield r
+
+
+def drawing_stream(fig):
+    with fitz.open(stream=figure(fig).encode(), filetype="svg") as drawing:
+        return io.BytesIO(drawing[0].get_pixmap(matrix=fitz.Matrix(3, 3)).tobytes())
+
+
 def word(req):
     doc = Document()
     page = doc.sections[0]
@@ -154,6 +188,9 @@ def word(req):
         "Microsoft YaHei" if sys.platform == "win32" else "PingFang SC",
     )
     for kind, text, fig in [("title", req.material.title, None), *rows(req)]:
+        if kind == "table":
+            word_table(doc, req, fig, text, write_text, drawing_stream)
+            continue
         p = doc.add_paragraph()
         fmt = p.paragraph_format
         if kind == "picture":
@@ -170,19 +207,7 @@ def word(req):
             p.alignment = 1
         if kind == "question" and not fig and space:
             fmt.space_after = Mm(space)
-        for index, chunk in enumerate(MATH.split(text)):
-            if index % 2:
-                try:
-                    xml = omml(mathml(chunk)).replace(
-                        "<m:oMath>",
-                        '<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">',
-                        1,
-                    )
-                    p._p.append(parse_xml(xml))
-                    continue
-                except Exception:
-                    chunk = "$" + chunk + "$"
-            r = p.add_run(chunk)
+        for r in write_text(p, text):
             if kind in ("heading", "title"):
                 r.bold = True
                 r.font.size = Pt(18 if kind == "title" else 14)
@@ -191,9 +216,7 @@ def word(req):
                     "077668" if kind == "solution" else "2055AA"
                 )
         if fig:
-            with fitz.open(stream=figure(fig).encode(), filetype="svg") as drawing:
-                img = drawing[0].get_pixmap(matrix=fitz.Matrix(3, 3)).tobytes()
-            doc.add_picture(io.BytesIO(img), width=Mm(65))
+            doc.add_picture(drawing_stream(fig), width=Mm(65))
             doc.paragraphs[-1].alignment = 1
             if space and kind == "question":
                 doc.paragraphs[-1].paragraph_format.space_after = Mm(space)
@@ -212,6 +235,9 @@ def rich(text):
 def pdf(req):
     body = f"<h1>{rich(req.material.title)}</h1>"
     for kind, text, fig in rows(req):
+        if kind == "table":
+            body += html_table(fig, text, rich, figure)
+            continue
         if kind == "picture":
             encoded = b64encode(fig).decode("ascii")
             body += f'<img alt="{escape(text)}" style="display:block;width:150mm;max-width:100%;margin:3mm auto;break-after:avoid" src="data:image/png;base64,{encoded}">'
@@ -220,6 +246,10 @@ def pdf(req):
     css = """body{font:11.5pt/1.75 "PingFang SC","Microsoft YaHei",sans-serif;color:#181818;white-space:pre-wrap;overflow-wrap:anywhere;margin:0}
     h1,.meta{text-align:center;break-after:avoid}h1{font-size:19pt;margin:0 0 12pt}.heading{font-size:14pt;font-weight:bold;border-bottom:1px solid;padding:4px 8px;margin:14pt 0 6pt;break-after:avoid}
     .solution{font-size:10.5pt;padding:5px 10px;background:#f6f6f6}.passage{font-size:11pt;line-height:1.8;margin:6pt 0}.question,.compact{margin:9pt 0 4pt;break-inside:avoid}.space{height:34pt}svg{display:block;margin:10px auto}.katex{white-space:normal}"""
+    if req.mode == "复习资料" and req.reviewLayout != "text":
+        css += TABLE_CSS
+        if req.color:
+            css += ".review strong{color:#b42318}"
     if req.mode == "智能出卷" and not req.teacher:
         css += ".question{padding-bottom:" + str(SPACE[req.space]) + "mm}"
     if req.color:
@@ -254,7 +284,7 @@ def pdf(req):
                 short = columns == 2 and len(src) == 1
             if short:
                 # Balance short papers at an item boundary, keeping headings with their first item.
-                page.evaluate("""()=>{const items=document.querySelectorAll('.question,.compact');if(items.length<2)return;
+                page.evaluate("""()=>{const items=document.querySelectorAll('.question,.compact,.review');if(items.length<2)return;
                   const item=items[Math.ceil(items.length/2)],prev=item.previousElementSibling;
                   (prev?.classList.contains('passage')?prev.previousElementSibling:prev?.classList.contains('heading')?prev:item).style.breakBefore='page'}""")
                 data = page.pdf(**options)

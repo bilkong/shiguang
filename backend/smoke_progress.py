@@ -53,7 +53,7 @@ async def fake_invoke(cfg, messages=None, query=None, notify=None):
 
 
 with (
-    patch.object(service, "config", return_value={"url": "mock", "model": "mock"}),
+    patch.object(service, "config", return_value={"url": "mock", "model": "mock", "provider": "tavily", "fallback": False}),
     patch.object(service, "invoke", fake_invoke),
     socket.socket() as sock,
 ):

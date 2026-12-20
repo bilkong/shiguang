@@ -1,0 +1,239 @@
+.deliveryHead {
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 22px;
+}
+.delivery h2,
+.deliveryHead p {
+  margin: 0;
+}
+.delivery p:not(.error),
+.delivery small,
+.drive p {
+  color: #60738c;
+  font-size: 14px;
+}
+.deliveryGrid {
+  display: grid;
+  grid-template-columns: minmax(255px, 32%) minmax(0, 1fr);
+  gap: 22px;
+  align-items: start;
+}
+.deliveryGrid .panel {
+  min-width: 0;
+}
+.delivery .between strong,
+.fileRow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.delivery .between strong svg,
+.delivery aside .between button,
+.delivery a,
+.drive a {
+  color: var(--blue);
+}
+.delivery a,
+.drive a {
+  text-decoration: none;
+  font-size: 14px;
+}
+.delivery .between button {
+  font-size: 13px;
+}
+.delivery .removeGoods {
+  color: #8b5660;
+}
+.delivery aside input {
+  margin: 18px 0 12px;
+  font-size: 14px;
+}
+.goodsList {
+  max-height: 60vh;
+  overflow: auto;
+}
+.goodsList button {
+  display: grid;
+  justify-content: stretch;
+  gap: 4px;
+  width: 100%;
+  padding: 12px;
+  border-radius: 12px;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.goodsList button:hover,
+.goodsList [aria-pressed="true"] {
+  background: #eef5ff;
+  color: #1953c0;
+}
+.delivery .fileRow {
+  margin: 16px 0 10px;
+  flex-wrap: wrap;
+}
+.fileRow select {
+  flex: 1;
+  min-width: 165px;
+  margin: 0;
+}
+.delivery .seg [aria-pressed="true"] {
+  background: white;
+  box-shadow: 0 2px 5px #31496412;
+  border-radius: 8px;
+  color: var(--blue);
+  font-weight: 650;
+}
+.delivery [role="status"]:not(:empty),
+.uploadPath,
+.deviceCode {
+  display: block;
+  background: #ecf8f4;
+  color: #177962;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+  border-radius: 10px;
+  padding: 10px 14px;
+  margin: 14px 0 0;
+}
+.deviceCode {
+  font-size: 22px;
+  letter-spacing: 3px;
+  margin-bottom: 10px;
+  text-align: center;
+}
+.drive label + p {
+  margin-top: 12px;
+}
+.drive p[role="alert"] {
+  color: #bf3c39;
+}
+.delivery textarea {
+  font-size: 14px;
+  background: #f8fafc;
+  line-height: 1.8;
+}
+.delivery .fields label {
+  min-width: 0;
+}
+@media (min-width: 761px) and (max-width: 1060px) {
+  .bar nav {
+    gap: 14px;
+    font-size: 14px;
+  }
+}
+@media (max-width: 760px) {
+  .bar nav {
+    gap: 0;
+    justify-content: space-between;
+    font-size: clamp(11px, 3.35vw, 14px);
+    white-space: nowrap;
+  }
+  .deliveryGrid {
+    grid-template-columns: 100%;
+    gap: 14px;
+  }
+  .goodsList {
+    max-height: 160px;
+  }
+  .delivery .fields {
+    grid-template-columns: 1fr;
+  }
+}
+.delivery .ideaBox {
+  margin-top: 18px;
+  padding: 18px 20px;
+  border-radius: 16px;
+  border: 1px solid #dce8fb;
+  background: linear-gradient(125deg, #f0f6ff, #f7faff 72%, #ecf9f6);
+}
+.ideaIntro,
+.ideaActions,
+.ideaChoice,
+.ideaResults em {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #2358bb;
+  font-weight: 600;
+}
+.ideaControls,
+.ideaResults {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.ideaControls label {
+  margin: 0;
+  min-width: 0;
+}
+.ideaBox summary {
+  cursor: pointer;
+  font-size: 14px;
+  color: #486084;
+  margin: 13px 0;
+}
+.ideaActions,
+.ideaChoice {
+  flex-wrap: wrap;
+  margin: 14px 0 4px;
+  gap: 12px;
+}
+.ideaActions button {
+  color: var(--blue);
+  border-color: #c7dafa;
+}
+.delivery .ideaBox small {
+  font-size: 12px;
+  font-weight: 400;
+}
+.ideaResults button {
+  display: flex;
+  flex-direction: column;
+  text-align: left;
+  align-items: stretch;
+  justify-content: flex-start;
+  border: 1px solid #dfebf8;
+  background: #fff;
+  padding: 14px;
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+}
+.ideaResults button:hover,
+.ideaResults button[aria-pressed="true"] {
+  border-color: #4689fb;
+  box-shadow: 0 2px 8px #316ac710;
+  color: #163e79;
+}
+.ideaResults button[aria-pressed="true"] {
+  background: #f3f8ff;
+}
+.ideaResults span {
+  font-size: 13px;
+  color: #4b627d;
+}
+.ideaResults b {
+  margin-right: 6px;
+  color: #1f426d;
+}
+.ideaResults em {
+  margin-top: auto;
+  font-size: 13px;
+  font-style: normal;
+}
+.ideaChoice {
+  font-size: 13px;
+  justify-content: space-between;
+}
+.ideaChoice button {
+  font-weight: 400;
+}
+@media (max-width: 960px) {
+  .ideaResults,
+  .ideaControls {
+    grid-template-columns: 1fr;
+  }
+  .delivery .ideaBox {
+    padding: 14px;
+  }
+}

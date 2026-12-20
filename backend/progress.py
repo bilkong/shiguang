@@ -8,9 +8,10 @@ from time import monotonic
 from fastapi import HTTPException
 from fastapi.responses import StreamingResponse
 from .models import EarlyRequest, RequestData
+from .review_limits import MAX_RAW
 
 
-async def stream_chat(client, url, headers, payload, notify):
+async def stream_chat(client, url, headers, payload, notify, *, review=False):
     async with client.stream(
         "POST", url, headers=headers, json={**payload, "stream": True}
     ) as response:
@@ -52,6 +53,9 @@ async def stream_chat(client, url, headers, payload, notify):
             )
             if not content:
                 continue
+            if review and len(text) + len(content) >= MAX_RAW:
+                text += content[:MAX_RAW - len(text)]
+                break
             text += content
             if monotonic() - last >= 0.35:
                 publish()

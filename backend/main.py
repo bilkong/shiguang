@@ -8,8 +8,13 @@ from playwright.sync_api import Error
 from .models import EarlyRequest, RequestData, Render
 from .service import config, public, Setting, generate, invoke, ROOT
 from .documents import pdf, word, images, LOCK
+from .revision import revise
+from .delivery import router as delivery_router
+from .workshop import router as workshop_router
 
 app = FastAPI(title="拾光教研")
+app.include_router(delivery_router)
+app.include_router(workshop_router)
 app.add_middleware(
     TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"]
 )
@@ -42,8 +47,14 @@ async def test(setting: Setting):
     if setting.name == "ai":
         await invoke(cfg, [dict(role="user", content="请仅回复 OK")])
     else:
-        await invoke(cfg, query="小学数学")
+        refs = await invoke(cfg, query="小学数学 分数 教学设计")
+        if not refs:
+            raise HTTPException(422, "未获得有效搜索结果，请检查网络或换一个搜索引擎")
+        return {"ok": True, "count": len(refs)}
     return {"ok": True}
+
+
+app.add_api_route("/api/revise", revise, methods=["POST"])
 
 
 @app.post("/api/generate")
@@ -88,6 +99,7 @@ if (ROOT / "frontend/dist").exists():
     def frontend_page():
         return FileResponse(ROOT / "frontend/dist/index.html")
 
+    app.add_api_route("/products", frontend_page, methods=["GET"], include_in_schema=False)
     for page in ("exams", "lessons", "review", "early"):
         app.add_api_route(f"/{page}", frontend_page, methods=["GET"], include_in_schema=False)
         app.add_api_route(

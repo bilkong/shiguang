@@ -43,7 +43,21 @@ try:
             page = browser.new_page()
             errors = []
             page.on('pageerror', lambda e: errors.append(str(e)))
-            page.route('**/api/render', lambda route: route.fulfill(content_type='application/pdf', body=pdf_bytes))
+            renders = []
+            def render(route):
+                renders.append(route.request.post_data_json)
+                route.fulfill(content_type='application/pdf', body=pdf_bytes)
+            page.route('**/api/render', render)
+            def revise(route):
+                body = route.request.post_data_json
+                if body['history']:
+                    assert body['material']['title'] == '修改后的标题'
+                    route.fulfill(json=dict(reply='已检查', material=None))
+                else:
+                    assert body['material']['title'] == '手动标题'
+                    body['material']['title'] = '修改后的标题'
+                    route.fulfill(json=dict(reply='标题已更新', material=body['material']))
+            page.route('**/api/revise', revise)
             page.route('**/api/settings', lambda route: route.fulfill(json={
                 'ai': dict(url='', model='', hasKey=False),
                 'search': dict(url='https://api.tavily.com/search', model='', hasKey=False),
@@ -81,6 +95,14 @@ try:
             expect(page.get_by_role('textbox', name='Base URL', exact=True)).to_be_enabled()
             page.get_by_role('button', name='联网搜索', exact=True).click()
             expect(page).to_have_url(base + '/early?settings=search')
+            provider = page.get_by_role('combobox', name='搜索服务', exact=True)
+            provider.select_option('openwebsearch')
+            expect(page.get_by_label('API Key', exact=True)).not_to_be_visible()
+            page.get_by_label('必应', exact=True).uncheck()
+            expect(page.get_by_label('百度', exact=True)).to_be_disabled()
+            page.get_by_label('搜狗', exact=True).check()
+            page.get_by_role('combobox', name='最多返回', exact=True).select_option('7')
+            provider.select_option('tavily')
             expect(page.get_by_role('textbox', name='搜索接口完整地址', exact=True)).to_have_value('https://api.tavily.com/search')
             page.reload()
             expect(page.get_by_role('textbox', name='搜索接口完整地址', exact=True)).to_have_value('https://api.tavily.com/search')
@@ -93,11 +115,66 @@ try:
             expect(page).to_have_url(re.compile(re.escape(base) + '/lessons/preview/[a-f0-9-]+$'))
             preview_url = page.url
             expect(page.get_by_role('heading', name='Route test', exact=True)).to_be_visible()
+            prompt = page.get_by_label('修改要求')
+            export = page.get_by_text('Word 文档', exact=True)
+            expect(prompt).to_be_visible()
+            expect(export).to_be_visible()
+            viewer = page.locator('.viewer')
+            assert prompt.bounding_box()['x'] < viewer.bounding_box()['x'] < export.bounding_box()['x']
+            edit = page.get_by_role('button', name='编辑标题')
+            title_input = page.get_by_role('textbox', name='资料标题')
+            edit.click()
+            expect(title_input).to_have_value('Route test')
+            title_input.fill('   ')
+            expect(page.get_by_role('button', name='保存', exact=True)).to_be_disabled()
+            title_input.press('Escape')
+            expect(page.get_by_role('heading', name='Route test', exact=True)).to_be_visible()
+            edit.click()
+            title_input.fill('  手动标题  ')
+            title_input.press('Enter')
+            expect(page.get_by_label('打印', exact=True)).to_be_enabled()
+            assert renders[-1]['material']['title'] == '手动标题'
+            page.get_by_role('button', name='撤销').click()
+            expect(page.get_by_role('heading', name='Route test', exact=True)).to_be_visible()
+            page.get_by_role('button', name='重做').click()
+            expect(page.get_by_role('heading', name='手动标题', exact=True)).to_be_visible()
+            prompt.fill('改标题')
+            page.get_by_role('button', name='收起 AI 修改').click()
+            expect(prompt).to_be_hidden()
+            page.get_by_role('button', name='AI 修改', exact=True).click()
+            expect(prompt).to_have_value('改标题')
+            prompt.press('Enter')
+            expect(page.get_by_text('标题已更新')).to_be_visible()
+            expect(page.get_by_label('打印', exact=True)).to_be_enabled()
+            assert renders[-1]['material']['title'] == '修改后的标题'
+            prompt.fill('检查一下')
+            page.get_by_role('button', name='发送').click()
+            expect(page.get_by_text('已检查')).to_be_visible()
+            page.get_by_role('button', name='撤销').click()
+            expect(page.get_by_label('打印', exact=True)).to_be_enabled()
+            assert renders[-1]['material']['title'] == '手动标题'
+            page.get_by_role('button', name='重做').click()
+            expect(page.get_by_role('heading', name='修改后的标题', exact=True)).to_be_visible()
+            edit.click()
+            title_input.fill('最终标题')
+            page.get_by_role('button', name='保存', exact=True).click()
+            for width in (1100, 960, 390, 1280):
+                page.set_viewport_size(dict(width=width, height=850))
+                expect(prompt).to_be_visible()
+                expect(export).to_be_visible()
+                assert page.evaluate('document.body.scrollWidth <= innerWidth')
+            with page.expect_download() as download:
+                page.get_by_text('Word 文档').click()
+            assert download.value.suggested_filename == '最终标题_A4.docx'
+            assert renders[-1]['output'] == 'docx'
+            assert renders[-1]['material']['title'] == '最终标题'
             page.go_back()
             expect(page).to_have_url(base + '/lessons')
             page.go_forward()
             expect(page).to_have_url(preview_url)
-            expect(page.get_by_role('heading', name='Route test', exact=True)).to_be_visible()
+            expect(page.get_by_text('标题已更新')).to_be_visible()
+            expect(page.get_by_role('heading', name='最终标题', exact=True)).to_be_visible()
+            print('PASS: title editing, undo/redo, AI revisions, export and navigation.')
             page.reload()
             expect(page.get_by_role('heading', name='预览内容已失效')).to_be_visible()
             page.get_by_role('link', name='返回备课资料', exact=True).click()
