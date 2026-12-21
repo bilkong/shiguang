@@ -95,11 +95,43 @@ def figure(f):
     return "".join(parts) + "</svg>"
 
 
+def editable_paragraphs(req):
+    # Collect unmodified text so the editor can also restore saved deletions.
+    paragraphs = []
+    for _ in document_rows(req, paragraphs):
+        pass
+    return paragraphs
+
+
 def rows(req):
+    for kind, text, fig, key in document_rows(req):
+        if kind != 'title' and not (kind == 'heading' and key in req.edits and req.edits[key].deleted):
+            yield kind, text, fig
+
+
+def document_rows(req, editor=None):
+    """Address original fields before numbering, line wrapping and pagination."""
+    def deleted(key):
+        return editor is None and key in req.edits and req.edits[key].deleted
+
+    def value(key, kind, text, layout=None, **extra):
+        if editor is not None:
+            align = 'center' if kind in ('title', 'passage-title') else (
+                layout.align if layout and kind not in ('heading', 'solution') else 'left')
+            editor.append(dict(key=key, kind=kind, text=text, align=align,
+                               indent=layout.indent if layout and kind == 'prose' else 0,
+                               bold=kind in ('heading', 'title'), **extra))
+            return text
+        edit = req.edits.get(key)
+        return edit.text if edit and edit.text is not None else text
+
+    if not deleted('title'):
+        yield 'title', value('title', 'title', req.material.title), None, 'title'
     exam = req.mode == "智能出卷"
     if exam:
-        total = sum(i.score for s in req.material.sections for i in s.items)
-        yield "meta", f"班级 __________    姓名 __________    满分 {total} 分", None
+        total = sum(i.score for n,s in enumerate(req.material.sections, 1)
+                    for j,i in enumerate(s.items, 1) if not deleted(f'{n}.q{j}'))
+        yield "meta", f"班级 __________    姓名 __________    满分 {total} 分", None, ''
     number = 0
     table_number = 0
     for index, section in enumerate(req.material.sections, 1):
@@ -107,22 +139,35 @@ def rows(req):
         if layout and layout.id == 'reading':
             layout = req.readingLayout
         composition = layout and (cn.COMPOSITION.search(layout.kind) or cn.COMPOSITION.search(section.heading))
-        heading_text = heading(index, section) if exam else section.heading
+        key = f'{index}.heading'
+        label = value(key, 'heading', section.heading)
+        items = [(j, i) for j, i in enumerate(section.items, 1) if not deleted(f'{index}.q{j}')]
+        heading_text = heading(index, section.model_copy(update={'heading': label, 'items': [i for _,i in items]})) if exam else label
         if layout and not layout.sectionNumbers and exam:
             heading_text = heading_text.split('、', 1)[-1]
-        yield "heading", heading_text, None
-        if section.reading:
-            yield from ((kind, line, None) for kind, line in cn.paragraphs(section))
-        elif section.passage:
-            if layout and layout.indent and layout.kind != '古诗词':
-                for line in section.passage.splitlines():
-                    yield 'prose', line.lstrip(), None
+        yield "heading", heading_text, None, key
+        if section.passage:
+            if section.reading:
+                paragraphs = cn.paragraphs(section)
+            elif layout and layout.indent and layout.kind != '古诗词':
+                paragraphs = (('prose', line.lstrip()) for line in section.passage.splitlines())
+            elif editor is not None or any(k.startswith(f'{index}.p') for k in req.edits):
+                paragraphs = (('passage', line) for line in section.passage.splitlines())
             else:
-                yield "passage", section.passage, None
+                paragraphs = [('passage', section.passage)]
+            for j, (kind, line) in enumerate(paragraphs, 1):
+                key = f'{index}.p{j}'
+                if not deleted(key):
+                    yield kind, value(key, kind, line, layout), None, key
         style = section.reviewStyle if req.reviewLayout == "smart" else req.reviewLayout
-        if not layout and not section.reading and req.mode == "复习资料" and (style == "table" or (style == "smart" and section.columns)):
+        if (not layout and not section.reading and req.mode == "复习资料"
+                and (style == "table" or (style == "smart" and section.columns))
+                and not req.has_item_edits(index)):
             table_number += 1
-            yield "table", f"表 {table_number}　{section.caption or section.heading}", section
+            caption = f"表 {table_number}　{section.caption or label}"
+            if editor is not None:
+                editor.append(dict(kind='table', text=caption, key=f'{index}.table'))
+            yield "table", caption, section, ''
             continue
         if (
             req.mode == "幼儿早教"
@@ -138,15 +183,18 @@ def rows(req):
                     section.english,
                     req.color,
                 ),
+                '',
             )
-        for local, i in enumerate(section.items, 1):
+        for local, (j, i) in enumerate(items, 1):
+            key = f'{index}.q{j}'
             number += 1
             prefix = f"{number}. （{i.score} 分）" if exam else ""
             if (section.reading or layout) and not exam and not section.readingKey:
                 prefix = f"{local}. "
             if layout and not layout.questionNumbers:
                 prefix = f"（{i.score} 分）" if exam else ""
-            text = i.text
+            text = value(key, 'question', i.text, layout, prefix=prefix, options=i.options,
+                         cells=i.cells, figure=bool(i.figure))
             if layout and not section.readingKey and not section.reading:
                 text = re.sub(r'^\s*\d+[.．、]\s+', '', text)
             if req.mode == "复习资料" and section.columns:
@@ -176,7 +224,7 @@ def rows(req):
                 # Numbered writing requirements belong to one prompt and share one answer area.
                 if composition:
                     count = layout.simple if layout.lines and not i.options else 0
-                    yield f"reading{count}", prefix + text, i.figure
+                    yield f"reading{count}", prefix + text, i.figure, key
                     continue
                 parts = cn.split_parts(text) if not i.options else None
                 intro, questions = parts or ("", [text])
@@ -185,30 +233,35 @@ def rows(req):
                     count = cn.answer_space(part, i.options, layout)
                     if layout.lines and not i.options and layout.area not in ('line','dashed') and not re.search(r'(?:^|\s)A[.．、]',part):
                         count = count or layout.simple
-                    yield f"reading{count}", lead + cn.display_numbers(part, layout), i.figure if not k else None
+                    yield f"reading{count}", lead + cn.display_numbers(part, layout), i.figure if not k else None, key
             else:
                 if layout and not composition:
                     text = cn.display_numbers(text, layout)
-                yield "compact" if compact else "question", prefix + text, i.figure
+                yield "compact" if compact else "question", prefix + text, i.figure, key
             if not exam or req.teacher:
-                for label, value in (("参考答案  ", i.answer), ("解析  ", i.explanation)):
-                    if value:
+                for code, label, solution in (('a', "参考答案  ", i.answer), ('e', "解析  ", i.explanation)):
+                    field = f'{index}.{code}{j}'
+                    if solution and not deleted(field):
+                        solution = value(field, 'solution', solution, prefix=label, parent=key)
                         if layout and not composition:
-                            value = cn.display_numbers(value, layout)
-                        yield "solution", label + value, None
+                            solution = cn.display_numbers(solution, layout)
+                        yield "solution", label + solution, None, field
 
 
 def styled_rows(req):
     index = count = 0
     layout = None
-    for kind,text,fig in rows(req):
-        before = False
+    before = False
+    for kind,text,fig,key in document_rows(req):
+        edit = req.edits.get(key)
         side = 0
         if kind == 'heading':
             index += 1
             count = 0
             layout = req.layouts.get(str(index))
             before = bool(layout and layout.newPage and index > 1)
+            if edit and edit.deleted:
+                continue
         if layout and kind.startswith('reading'):
             if layout.perPage and count >= layout.perPage:
                 before = True
@@ -216,7 +269,8 @@ def styled_rows(req):
             if layout.columns == 2:
                 side = 1 + count % 2
             count += 1
-        yield kind, text, fig, layout, before, side
+        yield kind, text, fig, layout, before, side, edit
+        before = False
 
 
 def write_text(p, text):
@@ -254,7 +308,7 @@ def word(req):
         "Microsoft YaHei" if sys.platform == "win32" else "PingFang SC",
     )
     pair = None
-    for kind, text, fig, layout, before, side in [("title", req.material.title, None, None, False, 0), *styled_rows(req)]:
+    for kind, text, fig, layout, before, side, edit in styled_rows(req):
         if kind == "table":
             word_table(doc, req, fig, text, write_text, drawing_stream)
             continue
@@ -282,16 +336,18 @@ def word(req):
         fmt.line_spacing = layout.leading/100 if layout else 1.4
         if layout and kind not in ('heading','solution'):
             p.alignment = {'left':0,'center':1,'right':2,'justify':3}[layout.align]
-            if kind in ('prose','passage'):
+            if kind in ('prose','passage','passage-title'):
                 fmt.space_after = Pt(layout.paragraphGap)
             else:
                 fmt.space_before = Pt(layout.gap)
-        fmt.keep_with_next = kind in ("title", "heading") or bool(fig)
+        fmt.keep_with_next = kind in ("title", "heading", "passage-title") or bool(fig)
         fmt.keep_together = len(text) < 450
-        if kind == "prose":
+        if kind == "prose" and not (edit and edit.align):
             fmt.first_line_indent = Pt(layout.size * layout.indent if layout else 0)
-        if kind in ("title", "meta"):
+        if kind in ("title", "meta", "passage-title"):
             p.alignment = 1
+        if edit and edit.align:
+            p.alignment = {'left':0,'center':1,'right':2}[edit.align]
         if kind == "question" and not fig and space:
             fmt.space_after = Mm(space)
         for r in write_text(p, text):
@@ -303,6 +359,8 @@ def word(req):
             if kind in ("heading", "title"):
                 r.bold = True
                 r.font.size = Pt(18 if kind == "title" else 14)
+            if edit and edit.bold is not None:
+                r.bold = edit.bold
             if req.color and kind in ("heading", "title", "solution"):
                 r.font.color.rgb = RGBColor.from_string(
                     "077668" if kind == "solution" else "2055AA"
@@ -352,9 +410,9 @@ def rich(text):
 
 
 def pdf(req):
-    body = f"<h1>{rich(req.material.title)}</h1>"
+    body = ""
     pair = False
-    for kind, text, fig, layout, before, side in styled_rows(req):
+    for kind, text, fig, layout, before, side, edit in styled_rows(req):
         if pair and side != 2:
             body += '</div>'
             pair = False
@@ -368,12 +426,23 @@ def pdf(req):
                 style += f'font-family:{layout.font};'
             if kind not in ('heading','solution'):
                 style += f'font-size:{layout.size}pt;line-height:{layout.leading/100};text-align:{layout.align};'
-                if kind in ('prose','passage'):
+                if kind in ('prose','passage','passage-title'):
                     style += f'margin:0 0 {layout.paragraphGap}pt;'
                 else:
                     style += f'margin-top:{layout.gap}pt;'
                 if kind == 'prose':
                     style += f'text-indent:{layout.indent}em;'
+        if kind == 'passage-title':
+            style += 'text-align:center;break-after:avoid;'
+        if edit and edit.align:
+            style += f'text-align:{edit.align};text-indent:0;'
+            if kind == 'heading' and req.color and edit.align == 'center':
+                style += 'padding-right:12px;'
+        if edit and edit.bold is not None:
+            style += 'font-weight:bold;' if edit.bold else 'font-weight:normal;'
+        if kind == 'title':
+            body += f'<h1 style="{style}">{rich(text)}</h1>'
+            continue
 
         if kind == "table":
             body += html_table(fig, text, rich, figure)

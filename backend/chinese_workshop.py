@@ -101,9 +101,34 @@ def prepare(section, title, chinese):
                                                    for n, s in enumerate(lines, 1)))
 
 
+def _is_passage_title(line, heading, body):
+    if re.fullmatch(r'《[^》]+》', line):
+        return True
+    # A section heading may quote only the main title, omitting the subtitle.
+    main = line.partition('——')[0].strip()
+    if any(name and (name == heading or f'《{name}》' in heading) for name in (line, main)):
+        return True
+    # Older drafts sometimes have a generic heading and a title before paragraph ①.
+    return (body.startswith('①') and len(line) <= 40 and not _INSTRUCTION.match(line)
+            and not re.match(r'[①-⑳（(\d]', line)
+            and not re.search(r'[。！？；：，,.!?;:]', line))
+
+
 def paragraphs(section):
-    for line in section.passage.splitlines():
-        prose = section.reading == 'prose' and line.strip() and not _INSTRUCTION.match(line.strip())
+    lines = section.passage.splitlines()
+    before_body = section.reading == 'prose'
+    for index, line in enumerate(lines):
+        text = line.strip()
+        if before_body and text:
+            if re.match(r'^【?(?:作答提示|作答指令|阅读提示|答题要求|导读)】?[：: ]?', text):
+                yield 'passage', line
+                continue
+            before_body = False
+            following = next((s.strip() for s in lines[index+1:] if s.strip()), '')
+            if following and _is_passage_title(text, section.heading, following):
+                yield 'passage-title', text
+                continue
+        prose = section.reading == 'prose' and text and not _INSTRUCTION.match(text)
         yield ('prose', line.lstrip()) if prose else ('passage', line)
 
 

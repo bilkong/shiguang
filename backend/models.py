@@ -1,4 +1,4 @@
-from typing import Literal
+from typing import Annotated, Literal
 from pydantic import BaseModel, Field, ConfigDict, model_validator
 
 SchoolMode = Literal["智能出卷", "备课资料", "复习资料"]
@@ -169,7 +169,20 @@ class MaterialRequest(BaseModel):
         return self
 
 
+class ParagraphEdit(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    text: str | None = Field(None, max_length=10000)
+    align: Literal['left', 'center', 'right'] | None = None
+    bold: bool | None = None
+    deleted: bool = False
+
+
+ParagraphKey = Annotated[str, Field(pattern=r'^(title|[1-9]\d{0,5}\.(heading|[pqae][1-9]\d{0,5}))$')]
+ParagraphEdits = Annotated[dict[ParagraphKey, ParagraphEdit], Field(max_length=5000)]
+
+
 class Render(MaterialRequest):
+    edits: ParagraphEdits = Field(default_factory=dict)
     templateIds: dict[str, str] = Field(default_factory=dict, max_length=500)
     layouts: dict[str, ReadingLayout] = Field(default_factory=dict, max_length=500)
     readingLayout: ReadingLayout = Field(default_factory=ReadingLayout)
@@ -182,3 +195,6 @@ class Render(MaterialRequest):
     binding: bool = False
     numbering: bool = True
     space: Literal["none", "normal", "large"] = "normal"
+
+    def has_item_edits(self, section: int):
+        return any(key.startswith((f'{section}.q', f'{section}.a', f'{section}.e')) for key in self.edits)

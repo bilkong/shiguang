@@ -2,6 +2,7 @@
 import re
 from typing import Literal, Annotated
 from pydantic import BaseModel, Field, StringConstraints
+from .models import ParagraphEdits
 
 Label = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=18)]
 PREFIX = re.compile(r'^\s*【([^】\n]{1,22})】\s*(\S.*)$', re.S)
@@ -17,6 +18,7 @@ class Plan(BaseModel):
 
 
 class Layout(BaseModel):
+    edits: ParagraphEdits = Field(default_factory=dict)
     standardLayout: bool = False
     templateIds: dict[str, str] | None = Field(None, max_length=500)
     mode: Literal['smart', 'text', 'table', 'ai', 'source']
@@ -49,6 +51,8 @@ def candidates(req):
 
 
 def apply_layout(req, layout, document):
+    if layout:
+        req.edits = layout.edits
     if not layout or layout.mode == 'source' or req.mode != '复习资料':
         return
     req.reviewLayout = 'smart' if layout.mode == 'ai' else layout.mode
@@ -57,6 +61,9 @@ def apply_layout(req, layout, document):
     selected = {t.section: t.labels for t in layout.tables}
     for n, section in enumerate(req.material.sections, 1):
         if not eligible(section):
+            continue
+        # Preserve manually edited questions when switching to automatic tables.
+        if req.has_item_edits(n):
             continue
         matches = [PREFIX.match(i.text) for i in section.items]
         if layout.mode == 'ai':

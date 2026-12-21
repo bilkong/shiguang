@@ -3,6 +3,7 @@ import unittest
 
 import pymupdf
 from docx import Document
+from docx.enum.text import WD_ALIGN_PARAGRAPH
 
 from . import chinese_workshop as cn, content_rules, workshop
 from .models import Render
@@ -51,6 +52,47 @@ class ReadingTests(unittest.TestCase):
             workshop.prepare_exercise(root.source.material, root)
             self.assertFalse(section.reading)
             self.assertNotIn('留5行', section.items[0].text)
+
+    def test_passage_title_scope(self):
+        section = sample().files[0].source.material.sections[0]
+        section.reading = 'prose'
+        for first, second, kind in [
+            ('雨停以后', '雨停了。', 'passage-title'),
+            ('《一把伞》', '雨停了。', 'passage-title'),
+            ('一把伞', '①雨停了。', 'passage-title'),
+            ('①雨停了', '②他来了。', 'prose'),
+            ('雨停了。', '他来了。', 'prose'),
+            ('阅读提示：留心天气变化', '①雨停了。', 'passage'),
+            ('材料一', '①雨停了。', 'passage'),
+        ]:
+            with self.subTest(first=first):
+                section.passage = first + '\n' + second
+                self.assertEqual(list(cn.paragraphs(section)), [(kind, first), ('prose', second)])
+        section.passage = '《春晓》\n春眠不觉晓'
+        section.reading = 'other'
+        self.assertEqual([k for k, _ in cn.paragraphs(section)], ['passage', 'passage'])
+
+    def test_passage_title_rendering(self):
+        space = sample()
+        root = space.files[0]
+        root.name = root.source.material.title = '说明文阅读训练'
+        section = root.source.material.sections[0]
+        section.heading = '事物说明文《伶仃洋上的超级工程》阅读训练'
+        title = '伶仃洋上的超级工程——港珠澳大桥'
+        section.passage = f'　　{title}　\n①珠江口的伶仃洋上，一条银灰色的长龙横卧碧波。'
+        doc = Document(io.BytesIO(workshop.output(space, root, 'docx')))
+        heading, name, body = doc.paragraphs[1:4]
+        self.assertEqual(heading.text, section.heading)
+        self.assertEqual(name.text, title)
+        self.assertEqual(name.alignment, WD_ALIGN_PARAGRAPH.CENTER)
+        self.assertFalse(name.paragraph_format.first_line_indent)
+        self.assertTrue(name.paragraph_format.keep_with_next)
+        self.assertEqual(body.paragraph_format.first_line_indent.pt, 22)
+        with pymupdf.open(stream=workshop.output(space, root, 'pdf'), filetype='pdf') as pdf:
+            page = pdf[0]
+            rect = page.search_for(title)[0]
+            self.assertAlmostEqual((rect.x0 + rect.x1) / 2, page.rect.width / 2, delta=1)
+            self.assertAlmostEqual(page.search_for('①珠江口')[0].x0, 16 * 72 / 25.4 + 22, delta=1)
 
     def test_docx_and_answers(self):
         space = sample()

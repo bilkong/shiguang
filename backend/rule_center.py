@@ -82,7 +82,7 @@ for key, name, scope, description, text in tm.METHODS:
 BUILTIN = {rule.id: rule for rule in DEFAULTS}
 LOCKED = ['模型需按指定的字段和数据类型返回完整资料。', '试卷须符合已选题数和总分，练习题必须有题干与答案。',
           '学生版隐藏独立答案和解析。成品会清理明确的留行制作指令。',
-          '语文阅读的选文、题干和解析分开存储。系统根据选文类型排版，统一生成题号和答题区。']
+          '语文阅读的选文、题干和解析分开存储。现代文篇名单独一行居中，正文按模板排版。系统统一生成题号和答题区。']
 
 
 class Library(BaseModel):
@@ -243,7 +243,9 @@ def structural_prompt(lib, scope, reading):
         prompt += '选择题选项写进 text。\n'
     if reading and subject == '语文' and scene in ('专项练习','智能出卷'):
         prompt += ('仅阅读组设 section.reading，现代文 prose，诗歌、文言、书信、通知等 other。'
-                   '完整选文放 passage，每题一个 item，主序号由系统添加。\n')
+                   '完整选文放 passage，每题一个 item，主序号由系统添加。\n'
+                   '现代文有篇名时，passage 首行单列完整篇名（含副标题），正文另起一行。'
+                   '若 heading 未用书名号标明篇名，首行用《》标明。系统自动居中篇名，无需空格。\n')
         layout = templates.for_reading(lib, grade)
         if layout is None:
             return prompt

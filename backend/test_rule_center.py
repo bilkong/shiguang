@@ -53,6 +53,7 @@ class RuleTests(unittest.TestCase):
             import asyncio
             result = asyncio.run(workshop.write(context, f))
             self.assertIn('使用校园故事', ask.call_args.args[0])
+            self.assertIn('passage 首行单列完整篇名', ask.call_args.args[0])
             self.assertNotIn(self.lib['rules'][0]['text'], ask.call_args.args[0])
             self.assertEqual(result.material.sections[0].ruleUse.model_dump(), expected)
 

@@ -87,12 +87,16 @@ def cached_pdf(payload):
     return pdf(Render.model_validate_json(payload))
 
 
-@app.post("/api/render")
-def render(req: Render):
+def prepare_render(req: Render):
     req = templates.standardize(req)
     library = rule_center.current()[1]
-    req = req.model_copy(update={'readingLayout': library.layout,
-                                 'layouts': templates.resolve(req, library, req.templateIds)})
+    return req.model_copy(update={'readingLayout': library.layout,
+                                  'layouts': templates.resolve(req, library, req.templateIds)})
+
+
+@app.post("/api/render")
+def render(req: Render):
+    req = prepare_render(req)
     if req.output == "docx":
         with LOCK:
             data = word(req)

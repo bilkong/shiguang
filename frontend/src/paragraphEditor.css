@@ -1,0 +1,123 @@
+.tools .manual-start {
+  justify-self: start;
+  margin-left: 14px;
+  padding: 6px 12px;
+  color: #215bc8;
+  background: #eff5ff;
+  border: 1px solid #d8e6ff;
+  border-radius: 8px;
+  white-space: nowrap;
+}
+.tools .manual-start:hover { background: #e0edff; }
+.manual-workspace .manual-toolbar {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 0;
+  padding: 9px;
+  background: white;
+  border: 0;
+}
+.manual-toolbar button {
+  border-radius: 7px;
+  height: 36px;
+  gap: 5px;
+  padding: 0 9px;
+  font-size: 14px;
+  white-space: nowrap;
+}
+.manual-toolbar svg { width: 17px; height: 17px; }
+.manual-toolbar button:is([aria-pressed=true],:hover:not(:disabled)) {
+  color: #205ccd;
+  background: #eaf2ff;
+}
+.manual-toolbar i { border-left: 1px solid #dce4ef; height: 19px; margin: 0 4px; }
+.manual-toolbar .manual-delete { color: #bd3c38; }
+.manual-paper {
+  margin: auto;
+  min-height: 100%;
+  min-width: min(100%, 620px);
+  background: white;
+  box-shadow: 0 2px 15px #36567422;
+  color: #181818;
+  container-type: inline-size;
+  padding-block: 6%;
+}
+.manual-row, .manual-table {
+  margin: 0 7.6%;
+  font: 1.85cqw/1.75 "PingFang SC", "Microsoft YaHei", sans-serif;
+  overflow-wrap: anywhere;
+  position: relative;
+}
+.manual-row.title { font-size: 3.18cqw; margin-bottom: 2cqw; }
+.manual-row.heading {
+  font-size: 2.35cqw;
+  margin-block: 2.35cqw 1cqw;
+  padding: .45cqw 1.35cqw;
+  border-bottom: 1px solid currentColor;
+}
+.in-color .manual-row:is(.title,.heading) { color: #1950a0; }
+.in-color .manual-row.heading { background: #edf5ff; border: 0; border-left: .5cqw solid #387ee8; }
+.manual-row.question { margin-block: 1.5cqw .7cqw; }
+.manual-row.solution, .manual-table {
+  background: #f5f7fa;
+  padding: .8cqw 1.3cqw;
+  font-size: 1.76cqw;
+}
+.manual-table { text-align: center; color: #64738a; }
+.manual-line { display: flex; }
+.manual-prefix { flex: none; color: #546883; white-space: pre; }
+.manual-row:hover { outline: 1px dashed #91baff; outline-offset: 1px; }
+.manual-row.selected {
+  outline: 2px solid #3979ed;
+  outline-offset: 2px;
+  border-radius: 3px;
+  background-color: #f4f8ff;
+}
+.manual-field { position: relative; flex: 1; min-width: 0; }
+.manual-field::after {
+  display: block;
+  content: attr(data-text) "\200b";
+  visibility: hidden;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  min-height: 1lh;
+}
+.manual-workspace .manual-field textarea {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  padding: 0;
+  margin: 0;
+  resize: none;
+  border: none;
+  background: transparent;
+  border-radius: 0;
+  box-shadow: none;
+  color: inherit;
+  caret-color: #175ddd;
+  text-align: inherit;
+  text-indent: inherit;
+  font: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow: hidden;
+  outline: none;
+}
+.manual-panel .manual-summary {
+  background: #edf8f6;
+  padding: 12px;
+  border-radius: 9px;
+  font-size: 14px;
+  color: #067461;
+}
+.manual-panel button { font-size: 14px; }
+.manual-panel .primary { font-size: 15px; }
+.manual-panel .manual-removed { max-height: 170px; overflow: auto; margin: 0 !important; }
+.manual-removed button { max-width: 100%; padding-top: 6px; color: var(--blue); }
+.manual-removed span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+

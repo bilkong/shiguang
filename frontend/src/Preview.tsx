@@ -29,8 +29,10 @@ import { ReviewLayout, type Layout } from "./ReviewLayout";
 import { printDocument } from "./print";
 import { useNavigate } from "react-router-dom";
 import { PackagePlus } from "lucide-react";
+import { ParagraphEditor, type Edits, type Paragraph } from "./ParagraphEditor";
 GlobalWorkerOptions.workerSrc = worker;
 export type FinishedLayout = {
+  edits?: Edits;
   templateIds?:Assignments|null;
   standardLayout?: boolean;
   mode: Layout | "ai" | "source";
@@ -49,6 +51,7 @@ type LayoutOptions = {
 function sameLayout(a: FinishedLayout | null, b: FinishedLayout | null) {
   const key = (layout: FinishedLayout | null) => layout && JSON.stringify([
     layout.mode, layout.tables, layout.templateIds ?? null, !!layout.standardLayout,
+    Object.entries(layout.edits ?? {}).map(([k,e]) => [k, e.text, e.align, e.bold, !!e.deleted]),
   ]);
   return key(a) === key(b);
 }
@@ -97,7 +100,7 @@ export default function Preview({
   const [teacher, version] = useState(saved?.teacher ?? false),
     [color, theme] = useState(saved?.color ?? id !== 0),
     [page, go] = useState(1),
-    [zoom, scale] = useState(100);
+    [zoom, scale] = useState(75);
   const [doc, setDoc] = useState<PDFDocumentProxy>(),
     [busy, setBusy] = useState(""),
     [error, fail] = useState("");
@@ -130,11 +133,32 @@ export default function Preview({
   const options = finished?.layout;
   const [templateIds, setTemplates] = useState<Assignments>(saved?.templateIds ?? {});
   const [draft, setDraft] = useState(options?.saved ?? null);
+  const [editing, setEditing] = useState<{ paragraphs: Paragraph[]; version: number }>();
+  async function openEditor() {
+    if (!options || busy) return;
+    setBusy("editing");
+    fail("");
+    try {
+      const response = await api(options.path + "/paragraphs", {version: options.version, layout: draft});
+      setEditing({paragraphs: await response.json(), version: options.version});
+    } catch (e) {
+      fail((e as Error).message);
+    } finally {
+      setBusy("");
+    }
+  }
   const [standard, setStandard] = useState(saved?.standardLayout ?? false);
   const [refresh, setRefresh] = useState(0);
   const [before, setBefore] = useState<{draft: FinishedLayout | null; standard: boolean; ids: Assignments}>();
   const standardLayout = !!(standard || draft?.standardLayout);
   const dirty = !sameLayout(draft, options?.saved ?? null);
+  const unsavedEdits = dirty && !!(Object.keys(draft?.edits ?? {}).length || Object.keys(options?.saved?.edits ?? {}).length);
+  useEffect(() => {
+    if (!unsavedEdits) return;
+    function warn(event: BeforeUnloadEvent) { event.preventDefault(); event.returnValue = true; }
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [unsavedEdits]);
   function reflow(undo = false) {
     setBefore(undo ? undefined : before ?? {draft, standard, ids: templateIds});
     if (options) {
@@ -174,7 +198,7 @@ export default function Preview({
       if (action === "save") { await options.save(draft); setBefore(undefined); }
       else {
         const response = await api(options.path + "/suggest", { version: options.version });
-        chooseLayout({...await response.json(),templateIds:draft?.templateIds,standardLayout:draft?.standardLayout});
+        chooseLayout({...await response.json(),edits:draft?.edits,templateIds:draft?.templateIds,standardLayout:draft?.standardLayout});
       }
     } catch (e) {
       fail(e instanceof Error ? e.message : "排版失败，请重试");
@@ -234,7 +258,7 @@ export default function Preview({
     };
   }, [finishedPath, layoutVersion, draft, teacher, color, finishedPath ? null : result, paper, seal, binding, numbering, space, reviewLayout, templateIds, standardLayout, refresh]);
   useEffect(() => {
-    if (!doc) return;
+    if (!doc || editing) return;
     let stop = false,
       cancel = () => {};
     doc
@@ -256,7 +280,7 @@ export default function Preview({
       stop = true;
       cancel();
     };
-  }, [doc, page]);
+  }, [doc, page, editing]);
   async function print() {
     if (!doc || busy) return;
     setBusy("print");
@@ -327,9 +351,22 @@ export default function Preview({
       setBusy("");
     }
   }
+  if (editing && options) return (
+    <ParagraphEditor paragraphs={editing.paragraphs} initial={draft?.edits ?? {}}
+      color={color} zoom={zoom} cancel={() => setEditing(undefined)}
+      commit={async (edits, save) => {
+        if (editing.version !== options.version) throw Error("文件已更新，请复制需要保留的文字后刷新页面。");
+        const next: FinishedLayout = {mode:"source", tables:[], ...draft, edits};
+        if (save) await options.save(next);
+        chooseLayout(next);
+        setEditing(undefined);
+      }} />
+  );
   return (
     <>
-      <button className="back" onClick={back}>
+      <button className="back" onClick={() => {
+        if (!unsavedEdits || confirm("还有未保存的手动修改，确认离开？")) back();
+      }}>
         <ArrowLeft size={17} />
         {finished ? "返回资料制作" : commit ? "返回商品" : "返回设置"}
       </button>
@@ -364,6 +401,8 @@ export default function Preview({
         </aside>}
         <div className="viewer">
           <div className="tools">
+            {options && <button className="manual-start" disabled={!!busy || !doc}
+              onClick={openEditor}><Pencil size={16}/>{busy === "editing" ? "正在打开…" : "手动编辑"}</button>}
             {!finished && collapsed && (
               <button className="expand-chat" onClick={() => setCollapsed(false)}>
                 <MessageSquareText size={18} />AI 修改
@@ -433,7 +472,9 @@ export default function Preview({
               {id === 2 && <ReviewLayout value={draft?.mode === "ai" || draft?.mode === "source" ? undefined : draft?.mode}
                 change={mode => chooseLayout({ ...draft, mode, tables: [] })} />}
               <div className="between">
-                <button aria-pressed={!draft} onClick={() => chooseLayout(null)}>原版</button>
+                <button aria-pressed={!draft} onClick={() => {
+                  if (!Object.keys(draft?.edits ?? {}).length || confirm("恢复原版会清除这份成品的手动修改。继续吗？")) chooseLayout(null);
+                }}>原版</button>
                 {options.ai && <button aria-pressed={draft?.mode === "ai"} onClick={() => handleLayout("ai")}>
                   {busy === "ai" ? "分析中…" : "AI 智能排版"}
                 </button>}
@@ -447,11 +488,11 @@ export default function Preview({
               </small>
               {options.pending && <small>这份原稿还在制作队列中，完成后可保存排版。</small>}
               <button className="outline full" disabled={!doc || !dirty || options.pending} onClick={() => handleLayout("save")}>
-                {busy === "save" ? "保存中…" : "保存排版"}
+                {busy === "save" ? "保存中…" : dirty && (draft?.edits || options.saved?.edits) ? "保存修改" : "保存排版"}
               </button>
               {dirty && <button onClick={() => chooseLayout(options.saved)}>放弃本次调整</button>}
             </fieldset>}
-            {finished.actions}
+            {unsavedEdits ? <small>请先保存或放弃修改，再切换文件或编辑原稿。</small> : finished.actions}
             <button className="outline full" disabled={!doc || !!busy} onClick={() => download("pdf")}>
               <Download size={17} />下载 PDF
             </button>

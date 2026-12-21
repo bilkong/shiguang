@@ -265,6 +265,11 @@ def output(space, file, ext):
             with LOCK,pymupdf.open(stream=raw,filetype=file.imported) as img:
                 return img.convert_to_pdf()
         raise HTTPException(422,"请下载原格式文件")
+    req = finished_request(space, file)
+    return render(req.model_copy(update={"output": ext})).body
+
+
+def finished_request(space, file):
     req = source_for(space, file).model_copy(deep=True)
     root = next((p for p in space.files if p.id == file.parent), file)
     if root.kind == "exercise" and file.kind != "answers":
@@ -277,7 +282,7 @@ def output(space, file, ext):
     if file.finishedLayout and file.finishedLayout.standardLayout:
         req.standardLayout = True
     layout_rules.apply_layout(req, file.finishedLayout, file.kind in ('document', 'mono') and root.kind == 'document')
-    return render(req.model_copy(update={"output": ext})).body
+    return req
 
 
 def safe(name):
@@ -346,6 +351,16 @@ def layout_preview(key: int, fid: str, body: layout_rules.PreviewRequest):
     file.finishedLayout = body.layout
     return Response(output(space, file, "pdf"), media_type="application/pdf",
                     headers={"Cache-Control": "no-store"})
+
+
+@router.post("/{key:int}/layout/{fid}/paragraphs")
+def layout_paragraphs(key: int, fid: str, body: layout_rules.PreviewRequest):
+    from .main import prepare_render
+    from .documents import editable_paragraphs
+
+    space, file = layout_target(key, fid, body)
+    file.finishedLayout = body.layout
+    return editable_paragraphs(prepare_render(finished_request(space, file)))
 
 
 @router.post("/{key:int}/layout/{fid}/suggest")
