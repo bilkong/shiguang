@@ -10,6 +10,7 @@ from .models import EarlyRequest, RequestData, Render
 from .service import config, public, manage_profile, Setting, generate, invoke, ROOT
 from .documents import pdf, word, images, LOCK
 from .revision import revise
+from . import rule_center, templates
 from .delivery import router as delivery_router
 from .workshop import router as workshop_router
 
@@ -18,6 +19,7 @@ from .daily import router as daily_router
 from .jobs import router as job_router, lifespan
 
 app = FastAPI(title="拾光教研", lifespan=lifespan)
+app.include_router(rule_center.router)
 app.include_router(courses_router)
 app.include_router(daily_router)
 app.include_router(job_router)
@@ -87,6 +89,10 @@ def cached_pdf(payload):
 
 @app.post("/api/render")
 def render(req: Render):
+    req = templates.standardize(req)
+    library = rule_center.current()[1]
+    req = req.model_copy(update={'readingLayout': library.layout,
+                                 'layouts': templates.resolve(req, library, req.templateIds)})
     if req.output == "docx":
         with LOCK:
             data = word(req)
@@ -112,6 +118,7 @@ if (ROOT / "frontend/dist").exists():
     def frontend_page():
         return FileResponse(ROOT / "frontend/dist/index.html")
 
+    app.add_api_route("/rules", frontend_page, methods=["GET"], include_in_schema=False)
     app.add_api_route("/courses", frontend_page, methods=["GET"], include_in_schema=False)
     app.add_api_route("/daily", frontend_page, methods=["GET"], include_in_schema=False)
     app.add_api_route("/tasks", frontend_page, methods=["GET"], include_in_schema=False)

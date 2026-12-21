@@ -11,6 +11,14 @@ from .models import EarlyRequest, RequestData
 from .review_limits import MAX_RAW
 
 
+def completion_status(notify, reason, transport, chars):
+    # Only report public protocol metadata, never arbitrary provider text.
+    if notify:
+        known = ('stop', 'length', 'content_filter', 'tool_calls', 'function_call')
+        finish = reason if reason in known else 'other' if reason else 'missing'
+        notify(completion=dict(finish=finish, transport=transport, chars=chars))
+
+
 async def stream_chat(client, url, headers, payload, notify, *, review=False):
     async with client.stream(
         "POST", url, headers=headers, json={**payload, "stream": True}
@@ -22,11 +30,14 @@ async def stream_chat(client, url, headers, payload, notify, *, review=False):
         response.raise_for_status()
         if "application/json" in response.headers.get("content-type", ""):
             choice = json.loads(await response.aread())["choices"][0]
+            completion_status(notify, choice.get("finish_reason"), 'json', len(choice.get('message', {}).get('content') or ''))
             if not review and choice.get("finish_reason") == "length":
                 raise HTTPException(502, "AI 输出达到模型长度上限，请减小每批内容。")
             return choice["message"]["content"]
         text = ""
         last = 0
+        reason = None
+        transport = 'stream_eof'
 
         def publish():
             headings = re.findall(r'"heading"\s*:\s*("(?:[^"\\]|\\.)*")', text)
@@ -42,6 +53,7 @@ async def stream_chat(client, url, headers, payload, notify, *, review=False):
                 continue
             raw = line[5:].strip()
             if raw == "[DONE]":
+                transport = 'stream_done'
                 break
             if not raw:
                 continue
@@ -51,7 +63,9 @@ async def stream_chat(client, url, headers, payload, notify, *, review=False):
             if not event.get("choices"):
                 continue
             choice = event["choices"][0]
-            if not review and choice.get("finish_reason") == "length":
+            reason = choice.get('finish_reason') or reason
+            if not review and reason == "length":
+                completion_status(notify, reason, 'stream', len(text))
                 raise HTTPException(502, "AI 输出达到模型长度上限，请减小每批内容。")
             content = (choice.get("delta") or choice.get("message") or {}).get(
                 "content"
@@ -65,6 +79,7 @@ async def stream_chat(client, url, headers, payload, notify, *, review=False):
             if monotonic() - last >= 0.35:
                 publish()
                 last = monotonic()
+        completion_status(notify, reason, transport, len(text))
         if not text.strip():
             raise ValueError("empty completion")
         publish()

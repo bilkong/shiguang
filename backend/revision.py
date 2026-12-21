@@ -4,7 +4,7 @@ import json
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import service
+from . import service, content_rules, chinese_workshop, rule_center
 from .models import Material, MaterialRequest
 
 
@@ -79,6 +79,10 @@ def apply_changes(material, changes, mode, layout):
     if not updated.title.strip():
         raise ValueError("missing title")
     for section in updated.sections:
+        if section.reading or mode == "智能出卷":
+            content_rules.clean_section(section)
+        if section.reading:
+            chinese_workshop.prepare(section, updated.title, True)
         if not section.heading.strip():
             raise ValueError("missing heading")
         for item in section.items:
@@ -99,6 +103,7 @@ async def revise(req: Revision):
     data = req.material.model_dump(exclude_defaults=True)
     number = 0
     for index, section in enumerate(data["sections"], 1):
+        section.pop("ruleUse", None)
         section["编号"] = index
         for item in section["items"]:
             number += 1
@@ -107,9 +112,12 @@ async def revise(req: Revision):
                "本轮要求": req.instruction}
     if req.mode == "复习资料":
         context["当前排版"] = req.reviewLayout
+    previous = req.material.sections[0].ruleUse
+    scope = previous.model_dump(exclude={'ids', 'revision'}) if previous else dict(scene=req.mode)
+    guidance = rule_center.resolve(**scope, stage='资料修改', hints=req.instruction)[1]
     raw = await service.invoke(service.config("ai"), [
-        dict(role="system", content=PROMPT + (REVIEW_PROMPT if req.mode == "复习资料" else "")),
-        dict(role="user", content=json.dumps(context, ensure_ascii=False)),
+        dict(role="system", content=PROMPT + guidance + (REVIEW_PROMPT if req.mode == "复习资料" else "")),
+        dict(role="user", content=json.dumps(context, ensure_ascii=False, separators=(",", ":"))),
     ])
     try:
         changes = Changes.model_validate_json(raw[raw.index("{"):raw.rindex("}") + 1])

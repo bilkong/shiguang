@@ -59,3 +59,23 @@ class LayoutTests(unittest.TestCase):
         item = self.preview('c',plan).material.sections[0].items[0]
         self.assertEqual((item.text, item.cells),('环境',['【场景】环境描写']))
         self.assertEqual(self.preview('c',None).material.sections[0].columns,[])
+
+    def test_standard_layout_for_saved_exam(self):
+        source = self.state['files'][2]['source']
+        source.update(mode='智能出卷', templateIds={'1':'off'}, material=dict(title='旧试卷', sections=[
+            dict(heading='阅读理解', passage='雨停了。', items=[dict(text='谁来了？\n他去了哪里？（留5行作答）', score=4)]),
+            dict(heading='习作', items=[dict(text='写一件小事。\n（1）内容具体。\n（2）感情真实。', score=30)])]))
+        state = self.c.post(self.url, json=self.state).raise_for_status().json()
+        self.version = state['version']
+        layout = dict(mode='source', standardLayout=True, templateIds={})
+        rendered = self.preview('c', layout)
+        self.assertEqual([t.id for t in rendered.layouts.values()], ['reading','essay'])
+        self.assertEqual(rendered.material.sections[0].items[0].text,'（1）谁来了？\n（2）他去了哪里？')
+        self.assertIn('留5行',self.preview('c',None).material.sections[0].items[0].text)
+        self.assertEqual(self.c.get(self.url).json(),state)
+        saved = self.c.post(self.url+'/layout/c/save', json=dict(version=self.version,layout=layout)).raise_for_status().json()
+        self.assertEqual(saved['files'][2]['source'], state['files'][2]['source'])
+        doc = Document(io.BytesIO(self.c.get(self.url+'/file/c/docx').raise_for_status().content))
+        self.assertEqual(len(doc.inline_shapes),1)
+        self.assertEqual(doc._element.xml.count('<w:pBdr>'),2)
+        self.assertNotIn('留5行',doc._element.xml)

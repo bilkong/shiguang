@@ -61,7 +61,10 @@ class QueueTests(unittest.TestCase):
         self.model.side_effect=reply
         jid=self.submit(parallel=2)
         self.assertTrue(advanced.wait(2))
-        self.assertIn('72',self.wait(jid,'running')['files'][0]['detail'])
+        unit = self.wait(jid,'running')['files'][0]
+        self.assertIn('72',unit['detail'])
+        self.assertLessEqual(unit['requestStarted'],unit['lastChunk'])
+        self.assertEqual(unit['requestStarted'],self.wait(jid,'running')['files'][0]['requestStarted'])
         s=self.c.get(self.url).json()
         self.assertEqual(self.c.post(self.url,json=s).status_code,409)
         self.assertEqual(self.c.post('/api/jobs',json=dict(key=1,version=s['version'])).status_code,409)
@@ -208,3 +211,39 @@ class QueueTests(unittest.TestCase):
         self.model.return_value=test_batches.reply(13)
         self.wait(self.submit(),'done')
         self.assertEqual(self.model.await_count,3)
+
+    def test_split_truncated_range_then_restore_batch_size(self):
+        state = self.c.get(self.url).json()
+        state['files'][0]['name'] = '第11-14天'
+        self.c.post(self.url,json=state).raise_for_status()
+        self.model.side_effect = ['{"sections":[{"heading":"第11天"}', test_batches.reply(11),
+                                  test_batches.reply(12),test_batches.reply(13,14)]
+        result = self.wait(self.submit(),'done')['files'][0]
+        self.assertEqual(result['saved'],4)
+        self.assertNotIn('singleThrough',result)
+        self.assertEqual([json.loads(call.args[1][1]['content'])['本批日期'] for call in self.model.await_args_list],
+                         [[11,12],[11],[12],[13,14]])
+
+    def test_split_timeout_stops_on_single_failure(self):
+        self.model.side_effect = [HTTPException(504,'超时'),test_batches.reply(11),HTTPException(504,'超时'),
+                                  test_batches.reply(12),test_batches.reply(13)]
+        jid = self.submit()
+        self.assertEqual(self.wait(jid,'failed')['files'][0]['saved'],1)
+        self.assertEqual(self.model.await_count,3)
+        self.action(jid,'retry')
+        self.wait(jid,'done')
+        self.assertEqual([json.loads(call.args[1][1]['content'])['本批日期'] for call in self.model.await_args_list],
+                         [[11,12],[11],[12],[12],[13]])
+
+    def test_length_and_missing_end_marker(self):
+        async def model(cfg,messages,notify):
+            if self.model.await_count == 1:
+                notify(completion=dict(finish='length', transport='stream', chars=2300))
+                raise HTTPException(502,'AI 输出达到模型长度上限')
+            notify(completion=dict(finish='missing', transport='stream_eof', chars=13))
+            return '{"sections":['
+        self.model.side_effect=model
+        job = self.wait(self.submit(),'failed')
+        self.assertEqual(self.model.await_count,2)
+        self.assertIn('数据流缺少结束标记',job['files'][0]['error'])
+        self.assertEqual(job['files'][0]['singleThrough'],12)

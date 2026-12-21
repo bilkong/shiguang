@@ -145,3 +145,17 @@ class ChapterTests(unittest.TestCase):
         with patch.object(service, 'config', return_value=dict(url='https://example.org',model='test',key='')), \
              patch.object(service.httpx,'AsyncClient',partial(httpx.AsyncClient,transport=httpx.MockTransport(send))):
             self.assertIn("长度上限", self.step()[0]["error"])
+
+    def test_stream_completion_metadata(self):
+        for ending, transport in [('data: [DONE]\n\n','stream_done'), ('','stream_eof')]:
+            events = []
+            def send(req):
+                chunk = {'choices':[{'delta':{'content':'测试'},'finish_reason':'stop'}]}
+                return httpx.Response(200, text='data: '+json.dumps(chunk)+'\n\n'+ending,
+                                      headers={'content-type':'text/event-stream'})
+            with patch.object(service.httpx,'AsyncClient',partial(httpx.AsyncClient,transport=httpx.MockTransport(send))):
+                raw = asyncio.run(service.invoke(dict(url='https://example.org',model='test',key=''), [],
+                                                 notify=lambda **event: events.append(event)))
+            self.assertEqual(raw,'测试')
+            self.assertEqual([e['completion'] for e in events if 'completion' in e],
+                             [dict(finish='stop',transport=transport,chars=2)])

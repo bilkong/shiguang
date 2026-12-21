@@ -28,6 +28,8 @@ import "./workshop.css";
 
 const Preview = lazy(() => import("./Preview"));
 type Source = {
+  standardLayout?: boolean;
+  templateIds?: Record<string,string>;
   material: Result["material"];
   mode: string;
   reviewLayout: Layout;
@@ -73,7 +75,7 @@ type Marketing = {
   notes: { angle: string; title: string; body: string; tags: string }[];
 };
 export type Poster = {
-  style?: "classic" | "journal" | "editorial" | "ink";
+  style?: "classic" | "journal" | "editorial" | "meadow" | "folio" | "ink";
   catalog?: boolean;
   title: string;
   badge?: string | null;
@@ -331,17 +333,17 @@ export function Workshop({
       <Suspense fallback="正在打开成品…">
         <Preview
           key={`finished-${current.id}`}
-          id={2} kind="" demo={false} defaultLayout="smart" remember={() => {}}
-          result={{ material: { title: current.name, sections: [] }, sources: [] }}
+          id={current.kind === "answers" || !root?.source ? 2 : modes.indexOf(root.source.mode)} kind="" demo={false} defaultLayout="smart" remember={() => {}} saved={root?.source ?? undefined}
+          result={{ material: { title: current.name, sections: root?.source?.material.sections ?? [] }, sources: [] }}
           back={() => nav({ id: String(item.id), tab: "files" }, { replace: true })}
           finished={{
             path: `${base}/file/${current.id}/pdf?v=${s.version}`,
-            layout: (root?.source?.mode === "复习资料" || current.kind === "answers") &&
+            layout: (root?.source && root.source.mode !== "幼儿早教" || current.kind === "answers") &&
               root?.kind !== "award" && root?.kind !== "tracker" ? {
                 path: `${base}/layout/${current.id}`,
                 version: s.version,
                 saved: current.finishedLayout ?? null,
-                ai: root?.kind === "document" && current.kind !== "answers",
+                ai: root?.source?.mode === "复习资料" && root.kind === "document" && current.kind !== "answers",
                 pending: job?.files.some(unit => unit.id === root?.id && unit.state !== "done"),
                 save: async finishedLayout => {
                   const response = await api(`${base}/layout/${current.id}/save`, {

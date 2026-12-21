@@ -11,7 +11,7 @@ from .workshop import ask
 
 router = APIRouter(prefix="/api/daily")
 ANGLES = ["常见误区", "一步一步做", "对比示范", "随手小练习", "读者问答", "生活场景", "一周清单"]
-CoverStyle = Literal["classic", "journal", "editorial", "ink", "fox", "chalk"]
+CoverStyle = Literal["classic", "journal", "editorial", "ink", "fox", "chalk", "meadow", "folio"]
 
 
 class Preferences(BaseModel, str_strip_whitespace=True):

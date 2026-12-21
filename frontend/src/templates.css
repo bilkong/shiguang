@@ -1,0 +1,133 @@
+.tpl-entry {
+  display: grid;
+  align-items: center;
+  grid-template-columns: 1.3fr 1fr 240px;
+  gap: 12px;
+  padding: 18px 0;
+  border-bottom: 1px solid var(--rc-line);
+}
+.tpl-entry strong {
+  font-size: 16px;
+  overflow-wrap: anywhere;
+}
+.tpl-entry small {
+  margin-left: 10px;
+  background: #f1f5fa;
+  padding: 2px 8px;
+  border-radius: 6px;
+}
+.tpl-entry p {
+  margin: 4px 0 0;
+}
+.tpl-entry .rc-actions {
+  color: #42618b;
+}
+.tpl-list > .rc-row {
+  margin-bottom: 8px;
+  border-bottom: 1px solid var(--rc-line);
+  padding-bottom: 8px;
+}
+.tpl-list > .rc-row select {
+  margin: 0;
+  min-width: 130px;
+}
+.tpl-list > p:last-child {
+  margin: 20px 0 0;
+}
+.tpl-example {
+  position: sticky;
+  top: 16px;
+  max-height: 80vh;
+  overflow: auto;
+}
+.tpl-example img {
+  display: block;
+  max-width: 100%;
+  margin: 5px 0;
+}
+.tpl-four {
+  height: 70%;
+  transform: translateY(42%);
+  border-top: 1px solid #8391a5;
+  background: linear-gradient(
+    transparent 30%,
+    #9da9b9 30% 35%,
+    transparent 35% 64%,
+    #9da9b9 64% 69%,
+    transparent 69%
+  );
+}
+.rc-layout details,
+.tpl-picker {
+  border-top: 1px solid #e5edf6;
+  padding: 14px 0;
+}
+.rc-layout summary,
+.tpl-picker summary {
+  cursor: pointer;
+  font-weight: 650;
+}
+.tpl-toggle {
+  width: 100%;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin: 18px 0 5px;
+  align-self: end;
+  min-height: 34px;
+}
+.tpl-toggle .rc-switch {
+  display: flex;
+}
+.tpl-save {
+  position: sticky;
+  bottom: 0;
+  background: white;
+  padding: 14px 0;
+  border-top: 1px solid var(--rc-line);
+}
+.tpl-picker {
+  margin: 12px 0;
+  font-size: 14px;
+}
+.tpl-picker label {
+  display: block;
+  overflow-wrap: anywhere;
+  font-weight: 400;
+  margin: 10px 0;
+}
+.tpl-picker button {
+  color: var(--blue);
+}
+.tpl-picker select {
+  max-width: 100%;
+  font-size: 13px;
+  padding: 8px;
+}
+.tpl-picker[open] {
+  max-height: 350px;
+  overflow: auto;
+}
+@media (max-width: 960px) {
+  .tpl-entry {
+    grid-template-columns: 1fr 1fr;
+  }
+  .tpl-example {
+    position: static;
+    max-height: none;
+  }
+  .tpl-entry .rc-actions {
+    grid-column: 1/-1;
+  }
+  .tpl-list > .rc-row {
+    align-items: stretch;
+    flex-direction: column;
+  }
+  .tpl-list > .rc-row .rc-actions {
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .tpl-list > .rc-row select {
+    width: auto;
+  }
+}

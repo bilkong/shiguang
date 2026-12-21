@@ -1,5 +1,7 @@
 /// <reference types="vite/client" />
 import { useEffect, useMemo, useState, useRef } from "react";
+import { TemplatePicker, type Assignments } from "./Templates";
+import { PreviewRules } from "./Rules";
 import { RevisionChat, type Conversation } from "./RevisionChat";
 import {
   getDocument,
@@ -18,6 +20,7 @@ import {
   Printer,
   MessageSquareText,
   SlidersHorizontal,
+  LayoutTemplate,
   PanelLeftClose,
   Pencil,
 } from "lucide-react";
@@ -28,7 +31,9 @@ import { useNavigate } from "react-router-dom";
 import { PackagePlus } from "lucide-react";
 GlobalWorkerOptions.workerSrc = worker;
 export type FinishedLayout = {
-  mode: Layout | "ai";
+  templateIds?:Assignments|null;
+  standardLayout?: boolean;
+  mode: Layout | "ai" | "source";
   tables: { section: number; labels: string[] }[];
 };
 
@@ -40,6 +45,13 @@ type LayoutOptions = {
   pending?: boolean;
   save: (layout: FinishedLayout | null) => Promise<void>;
 };
+
+function sameLayout(a: FinishedLayout | null, b: FinishedLayout | null) {
+  const key = (layout: FinishedLayout | null) => layout && JSON.stringify([
+    layout.mode, layout.tables, layout.templateIds ?? null, !!layout.standardLayout,
+  ]);
+  return key(a) === key(b);
+}
 
 export default function Preview({
   kind,
@@ -61,7 +73,7 @@ export default function Preview({
   remember: (chat: Conversation) => void;
   id: number;
   demo: boolean;
-  saved?: {teacher:boolean;color:boolean;paper:string;seal:boolean;binding:boolean;numbering:boolean;space:string};
+  saved?: {standardLayout?:boolean;templateIds?:Assignments;teacher:boolean;color:boolean;paper:string;seal:boolean;binding:boolean;numbering:boolean;space:string};
   finished?: { layout?: LayoutOptions; path: string; actions: React.ReactNode };
   commit?: (params: object)=>Promise<void>;
   back: () => void;
@@ -116,11 +128,39 @@ export default function Preview({
     updateChat({ turns, cursor: turns.length });
   }
   const options = finished?.layout;
+  const [templateIds, setTemplates] = useState<Assignments>(saved?.templateIds ?? {});
   const [draft, setDraft] = useState(options?.saved ?? null);
-  const dirty = JSON.stringify(draft) !== JSON.stringify(options?.saved ?? null);
+  const [standard, setStandard] = useState(saved?.standardLayout ?? false);
+  const [refresh, setRefresh] = useState(0);
+  const [before, setBefore] = useState<{draft: FinishedLayout | null; standard: boolean; ids: Assignments}>();
+  const standardLayout = !!(standard || draft?.standardLayout);
+  const dirty = !sameLayout(draft, options?.saved ?? null);
+  function reflow(undo = false) {
+    setBefore(undo ? undefined : before ?? {draft, standard, ids: templateIds});
+    if (options) {
+      setDraft(undo && before ? before.draft : {
+        ...draft, mode: draft?.mode ?? "source", tables: draft?.tables ?? [],
+        templateIds: {}, standardLayout: true,
+      });
+    } else {
+      setStandard(undo && before ? before.standard : true);
+      setTemplates(undo && before ? before.ids : {});
+    }
+    setDoc(undefined);
+    go(1);
+    setRefresh(n => n + 1);
+  }
+  const standardButton = <>
+    <button type="button" className="outline full" disabled={!!pending} onClick={() => reflow()}>
+      <LayoutTemplate size={17}/>按规范排版
+    </button>
+    <small role="status">{before && doc ? "已按当前规范排版。" : "重新匹配各节模板，清理留行提示。"}不调用 AI，不改写原稿。</small>
+    {before && <button type="button" onClick={() => reflow(true)}>撤销规范排版</button>}
+  </>;
   const finishedPath = options?.path ?? finished?.path;
   const layoutVersion = options?.version;
   function chooseLayout(next: FinishedLayout | null) {
+    setBefore(undefined);
     if (JSON.stringify(next) === JSON.stringify(draft)) return;
     setDoc(undefined);
     go(1);
@@ -131,10 +171,10 @@ export default function Preview({
     setBusy(action);
     fail("");
     try {
-      if (action === "save") await options.save(draft);
+      if (action === "save") { await options.save(draft); setBefore(undefined); }
       else {
         const response = await api(options.path + "/suggest", { version: options.version });
-        chooseLayout(await response.json());
+        chooseLayout({...await response.json(),templateIds:draft?.templateIds,standardLayout:draft?.standardLayout});
       }
     } catch (e) {
       fail(e instanceof Error ? e.message : "排版失败，请重试");
@@ -144,6 +184,8 @@ export default function Preview({
   }
   const initialPdf = useRef(reviewLayout === defaultLayout ? result.initialPdf : undefined);
   const params = {
+    standardLayout,
+    templateIds,
     reviewLayout: id === 2 ? reviewLayout : undefined,
     material: result.material,
     mode: modes[id],
@@ -168,7 +210,7 @@ export default function Preview({
       ? api(finishedPath, undefined, controller.signal).then(r => r.blob())
       : initialPdf.current
       ? Promise.resolve(initialPdf.current)
-      : api("render", { ...params, output: "pdf" }).then((r) => r.blob());
+      : api("render", { ...params, output: "pdf" }, controller.signal).then((r) => r.blob());
     initialPdf.current = undefined;
     pending
       .then(async (b) => {
@@ -190,7 +232,7 @@ export default function Preview({
       controller.abort();
       loaded?.destroy();
     };
-  }, [finishedPath, layoutVersion, draft, teacher, color, finishedPath ? null : result, paper, seal, binding, numbering, space, reviewLayout]);
+  }, [finishedPath, layoutVersion, draft, teacher, color, finishedPath ? null : result, paper, seal, binding, numbering, space, reviewLayout, templateIds, standardLayout, refresh]);
   useEffect(() => {
     if (!doc) return;
     let stop = false,
@@ -291,6 +333,7 @@ export default function Preview({
         <ArrowLeft size={17} />
         {finished ? "返回资料制作" : commit ? "返回商品" : "返回设置"}
       </button>
+      <PreviewRules sections={result.material.sections} scene={modes[id]}/>
       <dialog ref={picker}>
         <strong>添加到已有商品</strong>
         {targets.length ? <>
@@ -386,15 +429,18 @@ export default function Preview({
             <div className="panel-heading"><h3>成品预览</h3></div>
             <h2>{result.material.title}</h2>
             {options && <fieldset className="finished-layout" disabled={!!busy}>
-              <ReviewLayout value={draft?.mode === "ai" ? undefined : draft?.mode}
-                change={mode => chooseLayout({ mode, tables: [] })} />
+              {standardButton}
+              {id === 2 && <ReviewLayout value={draft?.mode === "ai" || draft?.mode === "source" ? undefined : draft?.mode}
+                change={mode => chooseLayout({ ...draft, mode, tables: [] })} />}
               <div className="between">
                 <button aria-pressed={!draft} onClick={() => chooseLayout(null)}>原版</button>
                 {options.ai && <button aria-pressed={draft?.mode === "ai"} onClick={() => handleLayout("ai")}>
                   {busy === "ai" ? "分析中…" : "AI 智能排版"}
                 </button>}
               </div>
-              <small>{options.ai ? "仅点击 AI 智能排版时发送讲义摘录，可能产生费用。" : "智能排版在本机完成，AI 制表仅用于讲义。"}</small>
+              <TemplatePicker standardLayout={standardLayout} refresh={refresh} material={result.material} id={id} value={draft?.templateIds ?? saved?.templateIds ?? {}}
+                change={next=>chooseLayout({...draft,mode:draft?.mode??"source",tables:draft?.tables??[],templateIds:next})}/>
+              {id === 2 && <small>{options.ai ? "仅点击 AI 智能排版时发送讲义摘录，可能产生费用。" : "智能排版在本机完成，AI 制表仅用于讲义。"}</small>}
               <small role="status">
                 {draft?.mode === "ai" && `AI 选中 ${draft.tables.length} 节制表，`}
                 {dirty ? "当前为临时预览，保存后同步到导出并需重新审核。" : draft ? "已保存排版" : "当前为原稿排版"}
@@ -470,6 +516,8 @@ export default function Preview({
               setReviewLayout(layout);
               remember({ ...chat, layout });
             }} />}
+            {id !== 3 && standardButton}
+            {id!==3&&<TemplatePicker standardLayout={standardLayout} refresh={refresh} material={result.material} id={id} value={templateIds} change={next=>{go(1);setTemplates(next)}}/>}
             <b>排版风格</b>
             <div className="seg">
               <button

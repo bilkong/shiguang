@@ -5,7 +5,7 @@ from fastapi import HTTPException
 from .models import Material, RequestData
 
 PLAN_PROMPT = """严格逐项执行 plan，禁止自行合并、改名、调序或增加大题。每项对应一个 section，heading 原样复制，不加序号和分值。count 是 items 数量，每小题独立一个 item，points 是整道大题的分数。程序将按 scores 依次赋分，请按各题分值设计难度和评分要点，省略 item.score。不要在题干写题号、分值或答案。
-题型必须符合 heading。选择题题干保留（　　），在该 item 的 options 字段返回四个不同的选项字符串数组，不要写字母序号，不能混入其他题型。填空题用 ______ 标出空位，看拼音写词语每题一个词。阅读题或完形填空必须在 section 的 passage 字段写出完整原创材料，items 只写针对材料的问题，每道阅读小题单列。习作须说明情境、要求、字数并提供示例与评分标准。"""
+题型必须符合 heading。选择题题干保留（　　），在该 item 的 options 字段返回四个不同的选项字符串数组，不要写字母序号，不能混入其他题型。填空题用 ______ 标出空位，看拼音写词语每题一个词。阅读题或完形填空必须在 section 的 passage 字段写出完整原创材料，items 只写针对材料的问题，每道阅读小题单列。每道习作的情境、题目、字数和分行要求放在同一 item.text，附示例与评分标准。"""
 
 
 def check_plan(req: RequestData):

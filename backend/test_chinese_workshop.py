@@ -26,11 +26,15 @@ class ChineseWorkshopTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(cn.PLAN, ask.call_args.args[0])
             f = plan["files"][0]
             f.source = await ws.write(context, f)
-            self.assertIn(cn.WRITE, ask.call_args.args[0])
-            self.assertIn(cn.EXERCISE, ask.call_args.args[0])
+            prompt = ask.call_args.args[0]
+            for expected in ('引文逐字核对', '解析含依据与推理', '评分点', 'passage'):
+                self.assertIn(expected, prompt)
+            for irrelevant in ('作文预留', '古诗文保留', '图卡', 'polygon'):
+                self.assertNotIn(irrelevant, prompt)
             self.assertIn("推向妹妹", f.source.material.sections[0].passage)
             answers = ws.File(id="a", name="答案", kind="answers", parent=f.id)
             result = ws.source_for(ws.Workspace(files=[f, answers]), answers)
             self.assertIn("推伞", result.material.sections[0].items[0].explanation)
             await ws.write(context, ws.File(id="b", name="作文讲评", kind="document"))
-            self.assertNotIn(cn.EXERCISE, ask.call_args.args[0])
+            self.assertNotIn('解析含依据与推理', ask.call_args.args[0])
+            self.assertIn('允许不同立意', ask.call_args.args[0])

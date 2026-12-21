@@ -1,19 +1,24 @@
+import { backdrop, illustrated, illustratedStyle, palette, type Illustration } from "./illustratedSeries";
 import { drawCover } from "./cover";
 import { paintSeries } from "./posterSeries";
 
 export const coverStyles = {
-  classic: "青绿清单", journal: "手帐批注", editorial: "大字杂志",
+  classic: "青绿清单", journal: "手帐批注", ...illustrated,
   ink: "水墨书卷", fox: "童趣绘本", chalk: "黑板课堂",
 };
 export type CoverStyle = keyof typeof coverStyles;
-const palettes: Record<CoverStyle, [string, string, string, string]> = {
+const palettes: Record<Exclude<CoverStyle, Illustration>, [string, string, string, string]> = {
   classic: ["#183e41", "#c54c30", "#fff9eb", "#e6efdf"],
   journal: ["#53221e", "#be4127", "#fffaf0", "#ffe9d4"],
-  editorial: ["#102b50", "#2856c4", "#edf4ff", "#ffffff"],
   ink: ["#103c35", "#b94832", "#f8f5e9", "#e3e9dd"],
   fox: ["#123a61", "#2856a2", "#d8efff", "#fffdf1"],
   chalk: ["#fffdf0", "#ffdc72", "#183d35", "#28574e"],
 };
+
+function artColors(style: Illustration, theme: Parameters<typeof palette>[1]) {
+  const {ink, accent, paper, panel} = palette(style, theme);
+  return [ink, accent, paper, panel];
+}
 
 export type Draft = {
   coverStyle: CoverStyle;
@@ -99,7 +104,9 @@ export function paint(canvas: HTMLCanvasElement, draft: Draft, page: number, sca
   const ctx = canvas.getContext("2d")!;
   ctx.scale(scale, scale);
   const style = draft.coverStyle ?? "classic";
-  const [ink, red, paper, panel] = palettes[style];
+  const theme = style === "journal" || style === "folio" ? "peach" : style === "ink" ? "green" : "blue";
+  const [ink, red, paper, panel] = illustratedStyle(style)
+    ? artColors(style,theme) : palettes[style];
   const title = draft.titles[draft.selected];
   const split = title.match(/^(.{4,10}?[，？！])(.{4,10})$/u);
   const displayTitle = split ? split[1] + "\n" + split[2] : title;
@@ -116,14 +123,14 @@ export function paint(canvas: HTMLCanvasElement, draft: Draft, page: number, sca
       drawCover(ctx, { ...poster, theme:"blue", art:"fox" }, true);
     } else {
       paintSeries(ctx, { ...poster, badge:"01 / 04", style,
-        theme: style === "journal" ? "peach" : style === "ink" ? "green" : "blue" },
+        theme },
         false, [], true, "每 日 学 习 笔 记");
     }
     return;
   }
   const font = (size: number, bold = false) => {
     const face = style === "chalk" ? 'KaiTi, "Kaiti SC", cursive' :
-      style === "ink" ? 'SimSun, "Songti SC", serif' : '"Microsoft YaHei", "PingFang SC", sans-serif';
+      style === "ink" || style === "folio" ? 'SimSun, "Songti SC", serif' : '"Microsoft YaHei", "PingFang SC", sans-serif';
     ctx.font = (bold ? "bold " : "") + size + "px " + face;
   };
   function block(text: string, x: number, y: number, width: number, height: number, size: number, bold = false) {
@@ -153,6 +160,7 @@ export function paint(canvas: HTMLCanvasElement, draft: Draft, page: number, sca
   ctx.textBaseline = "top";
   ctx.fillStyle = paper;
   ctx.fillRect(0, 0, 1080, 1440);
+  if (illustratedStyle(style)) backdrop(ctx, style, theme, false);
   if (style === "chalk") {
     ctx.strokeStyle = "#ebbc83";
     ctx.lineWidth = 42;
@@ -171,7 +179,7 @@ export function paint(canvas: HTMLCanvasElement, draft: Draft, page: number, sca
     ctx.fillRect(715, 1390, 78, 24);
   }
   ctx.fillStyle = ink;
-  if (style !== "chalk") ctx.fillRect(0, 0, 1080, 24);
+  if (!illustratedStyle(style) && style !== "chalk") ctx.fillRect(0, 0, 1080, 24);
   font(36, true);
   ctx.fillText(style === "chalk" ? "今 日 小 课 堂" : "每 日 学 习 笔 记", 86, 91);
   ctx.fillText("0" + (page + 1) + " / 04", 841, 91);
@@ -219,7 +227,12 @@ export function paint(canvas: HTMLCanvasElement, draft: Draft, page: number, sca
     ctx.fillStyle = ink;
     block(card.heading, 86, 350, 908, 240, 88, true);
     ctx.fillStyle = panel;
-    ctx.fillRect(66, 610, 948, 716);
+    if (style === "folio") ctx.fillStyle=paper;
+    ctx.beginPath();ctx.roundRect(66,610,948,716,style === "meadow" ? 54 : 0);ctx.fill();
+    if (style === "editorial") {
+      ctx.fillStyle="#ffce56";
+      ctx.save();ctx.translate(806,613);ctx.rotate(-.06);ctx.fillRect(-100,-24,200,48);ctx.restore();
+    }
     ctx.fillStyle = ink;
     block(card.text, 114, 675, 852, 602, 60);
     ctx.fillStyle = red;

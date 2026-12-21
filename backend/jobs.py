@@ -86,6 +86,7 @@ class Scheduler:
         self.wake = asyncio.Event()
         self.tasks = {}
         self.live = {}
+        self.timing = {}
         with database() as db:
             db.execute('BEGIN IMMEDIATE')
             db.execute('CREATE TABLE IF NOT EXISTS production_limit (id INTEGER PRIMARY KEY, slots INTEGER)')
@@ -131,6 +132,7 @@ class Scheduler:
     def release(self, key, task):
         self.tasks.pop(key, None)
         self.live.pop(key, None)
+        self.timing.pop(key, None)
         if not task.cancelled() and task.exception():
             w.log.error('queue worker failed', exc_info=task.exception())
         self.wake.set()
@@ -149,12 +151,17 @@ class Scheduler:
 
     async def execute(self, jid, fid):
         def progress(event):
+            key = (jid, fid)
+            now = time.time()
+            if key not in self.timing or event.keys() == {'file', 'stage'}:
+                self.timing[key] = {'requestStarted': now}
             text = event['stage']
             if event.get('chars'):
+                self.timing[key]['lastChunk'] = now
                 text += f" · 已接收 {event['chars']} 字符"
             self.live[jid,fid] = text
 
-        def checkpoint(file, final, code):
+        def checkpoint(file, final, code, split_batch):
             # Reload the latest siblings; never replace them with this worker's snapshot.
             with database() as db:
                 db.execute('BEGIN IMMEDIATE')
@@ -179,7 +186,17 @@ class Scheduler:
                         code = int(upstream[1])
                     transient = code in (408,429,500,502,503,504) and not any(
                         word in file.error for word in ('401','403','余额','密钥','长度上限','配置'))
-                    finish(j, f, file.error, bool(file.partial), transient)
+                    if split_batch and days:
+                        # Persist the failed range, not a job-wide batch-size change.
+                        f['singleThrough'] = days[1]
+                        f.update(state='queued', due=0, attempt=0, detail='改为逐天制作')
+                        settle(j)
+                    else:
+                        if days and not file.error and days[1] >= f.get('singleThrough', 0):
+                            f.pop('singleThrough', None)
+                        finish(j, f, file.error, bool(file.partial), transient and not f.get('singleThrough'))
+                        if days and not file.error:
+                            f['saved'] = days[1] - w.day_range(file)[0] + 1
                 write(db, j)
 
         try:
@@ -191,7 +208,9 @@ class Scheduler:
                 if space.version != job['version']:
                     raise HTTPException(409,'商品已修改，请重新提交')
                 file = next(d for d in space.files if d.id == fid)
-            await w.make_one(job['key'], space, job['title'], file, w.batch_range(file,job['days']), progress, checkpoint)
+            size = 1 if part(job, fid).get('singleThrough') else job['days']
+            days = w.batch_range(file, size)
+            await w.make_one(job['key'], space, job['title'], file, days, progress, checkpoint)
         except Exception as exc:
             w.log.exception('job %s file %s failed', jid, fid)
             with database() as db:
@@ -244,7 +263,10 @@ async def listing(request: Request, response: Response, before: int = 0):
         jobs = active(db) if not before else []
         for j in jobs:
             for f in j['files']:
-                f['detail'] = q.live.get((j['id'],f['id']),f['detail'])
+                if f['state'] == 'running':
+                    key = (j['id'], f['id'])
+                    f['detail'] = q.live.get(key, f['detail'])
+                    f.update(q.timing.get(key, {}))
         rows = db.execute('SELECT data FROM production WHERE active=0 AND id<? ORDER BY id DESC LIMIT 31',
                           (before or 2**63-1,)).fetchall()
         jobs += [json.loads(r[0]) for r in rows[:30]]

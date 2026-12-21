@@ -1,6 +1,7 @@
+import { backdrop, illustrated, illustratedStyle, palette } from "./illustratedSeries";
 import type { Poster } from './Workshop';
 
-export const series = { classic: '经典插画', journal: '手帐批注', editorial: '大字杂志', ink: '水墨书卷' };
+export const series = { classic: '经典插画', journal: '手帐批注', ...illustrated, ink: '水墨书卷' };
 const colors = {
   blue: ['#102b50', '#2856c4', '#ffda45', '#edf4ff'],
   green: ['#103c35', '#147160', '#d6ed69', '#edf6ed'],
@@ -9,11 +10,13 @@ const colors = {
 
 export function paintSeries(c: CanvasRenderingContext2D, p: Poster, logo: boolean,
                             names: string[], main: boolean, masthead?: string) {
-  const [ink, accent, pop, tint] = colors[p.theme];
-  const journal = p.style === 'journal', brush = p.style === 'ink', bold = p.style === 'editorial';
+  const art = illustratedStyle(p.style) ? p.style : undefined;
+  const tones = art && palette(art, p.theme);
+  const [ink, accent, pop, tint] = tones ? [tones.ink, tones.accent, '#ffbe22', tones.panel] : colors[p.theme];
+  const journal = p.style === 'journal', brush = p.style === 'ink';
   const cover = main && !p.catalog;
   const paper = journal ? '#fffaf0' : brush ? '#f8f5e9' : tint;
-  const face = brush ? '"Songti SC", STSong, serif' : '"PingFang SC", "Microsoft YaHei", "Hiragino Sans GB", sans-serif';
+  const face = brush || art === 'folio' ? '"Songti SC", STSong, serif' : '"PingFang SC", "Microsoft YaHei", "Hiragino Sans GB", sans-serif';
   function rect(x:number,y:number,w:number,h:number,color:string) {
     c.fillStyle=color; c.fillRect(x,y,w,h);
   }
@@ -58,20 +61,59 @@ export function paintSeries(c: CanvasRenderingContext2D, p: Poster, logo: boolea
       }
       c.lineTo(1080,1440);c.closePath();c.fillStyle=ink+'39';c.fill();
     }
-  } else if (bold) {
-    rect(0,0,1080,cover?1440:22,accent);
-    if (cover) {
-      for(let i=0;i<7;i++) {
-        c.beginPath(); c.arc(996,1342,135+i*63,Math.PI,Math.PI*1.5);
-        c.lineWidth=32; c.strokeStyle=pop; c.stroke();
-      }
+  } else if (art) backdrop(c, art, p.theme, cover);
+  const fg=ink;
+  if (art && cover) {
+    const centered = art === 'meadow';
+    const left = art === 'folio' ? 102 : 80;
+    label(masthead ?? (logo ? '拾 光 教 研' : '电 子 资 料'),left,108,34,ink,530);
+    if (p.badge) {
+      c.save();c.textAlign='right';
+      label(p.badge,993,108,34,ink,358);c.restore();
     }
+    if (art === 'folio') rect(left,148,890,2,ink);
+    const title=p.title.trim().replace(/^([^\n]{3,8})([“《][^\n]{1,6}[”》])([^\n]{3,8})$/u, '$1\n$2\n$3');
+    let size=art==='folio'?113:123;
+    let rows:string[]=[];
+    for (;size>=24;size-=2) {
+      c.font=`800 ${size}px ${face}`;
+      rows=[];
+      for(const part of title.split('\n')) {
+        const chars=Array.from(part);
+        const target=c.measureText(part).width/Math.max(1,Math.ceil(c.measureText(part).width/886));
+        let line='';
+        for(let i=0;i<chars.length;i++) {
+          const ch=chars[i];
+          if(line && c.measureText(line+ch).width>target+size*.45 && !/[，。！？、”》）]/.test(ch) && !/[“《（]/.test(line.at(-1)!)) {
+            rows.push(line);line='';
+          }
+          line+=ch;
+        }
+        rows.push(line);
+      }
+      if(rows.length*size*1.23<=425 && rows.every(row=>c.measureText(row).width<=914)) break;
+    }
+    if(size<24) throw Error('标题太长，请缩短标题或减少换行。');
+    const start=420-rows.length*size*.615;
+    rows.forEach((row,i)=>{
+      c.font=`800 ${size}px ${face}`;
+      const width=c.measureText(row).width;
+      const x=centered?(1080-width)/2:left,y=start+size*(1+i*1.23);
+      if(art==='editorial' && i===rows.length-1) rect(x-4,y-size*.23,width+8,size*.32,'#ffcf58');
+      label(row,x,y,size,art==='editorial' && !i && rows.length>1?accent:ink,914,800);
+    });
+    if(p.subtitle.trim()) {
+      c.save();
+      if(centered) c.textAlign='center';
+      lines(p.subtitle,Math.min(645,start+rows.length*size*1.23+37),43,884,2,centered?540:left,art==='folio'?accent:ink);
+      c.restore();
+    }
+    return 0;
   }
-  const fg=bold&&cover?'#ffffff':ink;
   label(masthead ?? (logo?'拾 光 教 研':'电 子 资 料'),82,99,30,fg);
   if (cover && p.badge) {
-    rect(688,53,306,66,journal||bold?pop:ink);
-    label(p.badge,710,99,34,journal||bold?ink:paper,262);
+    rect(688,53,306,66,journal?pop:ink);
+    label(p.badge,710,99,34,journal?ink:paper,262);
   }
   rect(82,139,916,3,fg);
   if (cover) {
@@ -86,11 +128,6 @@ export function paintSeries(c: CanvasRenderingContext2D, p: Poster, logo: boolea
       c.strokeStyle=accent;c.lineWidth=9;c.lineCap='round';c.beginPath();
       c.moveTo(745,1160);c.lineTo(801,1214);c.quadraticCurveTo(878,1095,969,1050);c.stroke();
       for(let i=0;i<3;i++) rect(90,1158+i*55,440-i*80,5,accent+'60');
-    } else if (bold) {
-      rect(84,233,129,29,pop);
-      const end=lines(p.title,302,149,918,3,73,fg);
-      rect(78,end+44,924,152,pop);
-      lines(p.subtitle,end+63,48,870,2,103,ink);
     } else {
       const end=lines(p.title,264,118,905,3,85,ink);
       rect(90,end+32,96,7,'#b94832');
@@ -98,6 +135,7 @@ export function paintSeries(c: CanvasRenderingContext2D, p: Poster, logo: boolea
     }
     return 0;
   }
+  if (art === 'editorial' || art === 'meadow') rect(65,1332,550,68,tones ? tones.paper : paper);
   const end=lines(p.title,173,78,910,2,80,ink);
   const bottom=p.subtitle.trim()?lines(p.subtitle,end+15,36,916,2,82,accent):end;
   if (!p.catalog) {

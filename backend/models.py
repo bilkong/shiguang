@@ -76,13 +76,63 @@ class Block(BaseModel):
     figure: Figure | None = None
 
 
+class RuleUse(BaseModel):
+    revision: int
+    subject: str = ''
+    grade: str = ''
+    topic: str = ''
+    scene: str = ''
+    ids: list[str]
+
+
+class ReadingLayout(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    id: str = Field('reading', pattern=r'^[a-z0-9_-]{1,64}$')
+    name: str = Field('语文阅读排版', min_length=1, max_length=48)
+    enabled: bool = True
+    subject: str = Field('语文', max_length=24)
+    grade: str = Field('', max_length=16)
+    kind: str = Field('阅读理解', max_length=40)
+    area: Literal['line','blank','dashed','grid','tian','mi','pinyin','essay','english','axis','vertical'] = 'line'
+    font: Literal['默认','宋体','黑体','楷体','Arial','Times New Roman'] = '默认'
+    size: int = Field(11, ge=9, le=20)
+    leading: int = Field(175, ge=110, le=250)
+    align: Literal['left','center','right','justify'] = 'left'
+    gap: int = Field(9, ge=0, le=40)
+    paragraphGap: int = Field(0, ge=0, le=36)
+    questionNumbers: bool = True
+    sectionNumbers: bool = True
+    optionStyle: Literal['letter','bracket','pause'] = 'letter'
+    columns: Literal[1,2] = 1
+    newPage: bool = False
+    perPage: int = Field(0, ge=0, le=60)
+    cells: int = Field(16, ge=4, le=32)
+    indent: int = Field(2, ge=0, le=4)
+    paragraphs: Literal['auto', 'numbered', 'none'] = 'auto'
+    lines: bool = True
+    simple: int = Field(1, ge=1, le=24)
+    analysis: int = Field(2, ge=1, le=24)
+    maximum: int = Field(3, ge=1, le=24)
+    spacing: int = Field(23, ge=16, le=40)
+    numbering: Literal['full', 'half', 'circle', 'none'] = 'full'
+
+    @model_validator(mode='after')
+    def check_lines(self):
+        if max(self.simple, self.analysis) > self.maximum:
+            raise ValueError('行数不能超过最大行数')
+        return self
+
+
 class Section(BaseModel):
+    readingKey: bool = False
+    ruleUse: RuleUse | None = None
     reviewStyle: ReviewLayout = "smart"
     columns: list[str] = Field(default_factory=list, max_length=4)
     caption: str = Field("", max_length=100)
     pictures: list[str] = Field(default_factory=list, max_length=6)
     layout: Literal["场景", "图卡"] = "图卡"
     english: bool = False
+    reading: Literal["", "prose", "other"] = ""
     passage: str = Field("", max_length=10000)
     heading: str
     items: list[Block] = Field(min_length=1)
@@ -108,6 +158,7 @@ class Material(BaseModel):
 
 
 class MaterialRequest(BaseModel):
+    standardLayout: bool = False
     reviewLayout: ReviewLayout = "smart"
     material: Material
     mode: Mode
@@ -119,6 +170,9 @@ class MaterialRequest(BaseModel):
 
 
 class Render(MaterialRequest):
+    templateIds: dict[str, str] = Field(default_factory=dict, max_length=500)
+    layouts: dict[str, ReadingLayout] = Field(default_factory=dict, max_length=500)
+    readingLayout: ReadingLayout = Field(default_factory=ReadingLayout)
     color: bool
     teacher: bool
     output: Literal["pdf", "docx", "zip", "png"]

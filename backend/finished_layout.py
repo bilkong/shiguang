@@ -17,7 +17,9 @@ class Plan(BaseModel):
 
 
 class Layout(BaseModel):
-    mode: Literal['smart', 'text', 'table', 'ai']
+    standardLayout: bool = False
+    templateIds: dict[str, str] | None = Field(None, max_length=500)
+    mode: Literal['smart', 'text', 'table', 'ai', 'source']
     tables: list[Table] = Field(default_factory=list, max_length=40)
 
 
@@ -47,7 +49,7 @@ def candidates(req):
 
 
 def apply_layout(req, layout, document):
-    if not layout or req.mode != '复习资料':
+    if not layout or layout.mode == 'source' or req.mode != '复习资料':
         return
     req.reviewLayout = 'smart' if layout.mode == 'ai' else layout.mode
     if layout.mode == 'text' or not document:

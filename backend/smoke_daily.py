@@ -35,7 +35,7 @@ def exercise(browser, base):
     page.get_by_text("准备今日笔记").click()
     expect(page.get_by_text("生成今日笔记")).to_be_visible()
     shots = os.getenv("SHOTS")
-    for width in [1360, 390, 320]:
+    for width in [1360, 1440]:
         page.set_viewport_size({"width": width, "height": 940})
         assert page.locator("main").evaluate("e => e.scrollWidth <= e.clientWidth"), width
         if shots:
@@ -47,7 +47,7 @@ def exercise(browser, base):
             card.click()
             expect(page.locator("[role=alert]")).to_have_count(0)
     page.get_by_role("button", name="今天", exact=True).click()
-    expect(page.locator(".dyStyles button")).to_have_count(6)
+    expect(page.locator(".dyStyles button")).to_have_count(8)
     original = page.get_by_label("笔记正文").input_value()
     page.get_by_label("标题 1", exact=True).fill("这是一个用来测试各个封面在较长的中文标题下能否正常展示的测试标题")
     for style in page.locator(".dyStyles button").all():

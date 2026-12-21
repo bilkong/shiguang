@@ -38,7 +38,7 @@
 .dyTabs {display:flex;gap:6px;justify-content:center}
 .dyTabs button {flex:1;max-width:86px;padding:6px 0;font-size:14px;border:1px solid #dfe8f4;background:white;border-radius:9px}
 .daily .dyStylePicker {padding-top:14px;border-top:1px solid #edf2fa}
-.dyStyles {display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:10px;margin-top:10px}
+.dyStyles {display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:10px;margin-top:10px}
 .dyStyles button {border:1px solid #dce6f3;border-radius:11px;padding:8px 4px;flex-direction:column;gap:6px;font-size:13px;background:#f7f9fc}
 .dyStyles button:hover {border-color:#75a5ff}
 .dyStyles button[aria-pressed=true] {color:#1855bd;font-weight:650;background:#eaf3ff;border-color:#397df6;box-shadow:inset 0 0 0 1px #397df6}

@@ -9,7 +9,7 @@ from docx import Document
 from fastapi import APIRouter, HTTPException, Response
 from pydantic import BaseModel, Field, ConfigDict
 
-from . import workshop as w
+from . import rule_center, workshop as w
 from .delivery import Brief, NewProduct, database
 
 router = APIRouter(prefix='/api/courses')
@@ -54,6 +54,7 @@ async def plan(body: Request):
 严格按 count 输出，循序渐进，不重复。每次只教一个核心技能，用一个示例、一次实践与反馈完成，留足互动和休息。不要堆知识点，不安排整卷或额外作业。每个 topic 不超过18字，focus 不超过42字。不要生成课件、教案、正文、日期、费用、承诺提分或虚构资质。previous 是已有课表，按 adjust 修改，其余保留。'''
     if '语文' in body.subject:
         prompt += '语文按年级选择阅读、表达、古诗文等相关技能。阅读每课最多一篇短文，写作一次只练一个环节，避免阅读与整篇作文挤在同一次课。'
+    prompt += rule_center.resolve(body.subject, body.grade, '课程规划', rule_center.infer(body.title + body.goal), hints=body.title + body.goal + body.adjust)[1]
     data = await w.ask(prompt,dict(**body.model_dump(), 课内分钟分配=pacing(body.minutes)),Outline)
     if len(data.lessons)!=body.count or len({x.topic for x in data.lessons})!=body.count:
         raise HTTPException(422,'返回课次不符或课题重复，请重试。原计划已保留。')

@@ -6,7 +6,7 @@ import './tasks.css';
 
 const labels = {running:'制作中',queued:'排队中',pausing:'暂停中',paused:'已暂停',failed:'异常',done:'已完成',cancelled:'已取消'};
 type State = keyof typeof labels;
-type Unit = {id:string; name:string; state:State; detail:string; error:string; attempt:number; due:number; saved:number};
+type Unit = {id:string; name:string; state:State; detail:string; error:string; attempt:number; due:number; saved:number; singleThrough?:number; requestStarted?:number; lastChunk?:number};
 type Job = {id:number; key:number; title:string; version:number; state:State; files:Unit[]; created:number; started:number; elapsed:number; ended:number; parallel:number};
 type Snapshot = {jobs:Job[]; parallel:number; more:boolean; now:number};
 const context = createContext<Snapshot & {offline:boolean; reload:()=>Promise<void>}>({jobs:[],parallel:3,more:false,now:0,offline:false,reload:async()=>{}});
@@ -82,6 +82,19 @@ function Controls({job:j}:{job:Job}) {
   </div>;
 }
 function detail(f:Unit,now:number){
+  if(f.state==='running') {
+    const parts = [f.detail];
+    if(f.singleThrough) parts.push(`已拆分，逐天制作至第 ${f.singleThrough} 天`);
+    if(f.attempt) parts.push(`第 ${f.attempt} 次自动重试`);
+    if(f.requestStarted) {
+      const elapsed = Math.max(0, now - f.requestStarted);
+      parts.push(`本次已用 ${duration(elapsed)}`);
+      if(!f.lastChunk && f.detail !== '等待模型响应') parts.push('等待模型返回内容');
+      if(f.lastChunk && now - f.lastChunk >= 15) parts.push(`${duration(now - f.lastChunk)}未收到新内容`);
+      if(elapsed >= 240) parts.push('单次请求限时 6 分钟');
+    }
+    return parts.join(' · ');
+  }
   if(f.due) return `${Math.max(0,Math.ceil(f.due-now))} 秒后第 ${f.attempt} 次重试`;
   return f.state==='queued'&&f.saved ? `已保存 ${f.saved} 个章节或批次` : f.detail;
 }
@@ -109,7 +122,7 @@ function Card({job:j,now}:{job:Job;now:number}){
     <h3>{j.title}</h3>
     <div className="jobLine"><span>已完成 <b>{done} / {j.files.length}</b> 份原稿{failed>0&&`　${failed} 份异常`}</span><small>用时 {duration(j.elapsed+(j.started?Math.max(0,now-j.started):0))}</small></div>
     <div className="jobTrack"><i style={{width:`${100*done/j.files.length}%`}}/></div>
-    {running.map(f=><small key={f.id}>{f.name}　{f.detail}</small>)}
+    {running.map(f=><small key={f.id}>{f.name}　{detail(f,now)}</small>)}
     {j.state==='pausing'&&<small>当前章节或批次保存后暂停</small>}
     <div className="jobLine"><Controls job={j}/><Link to={product(j.key)}>进入商品 →</Link></div>
     <details><summary>文件详情 · {j.files.length} 份</summary><Units job={j} now={now}/></details>

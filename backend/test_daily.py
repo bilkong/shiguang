@@ -72,7 +72,7 @@ class DailyTests(unittest.TestCase):
         self.post("settings", coverStyle="rotate").raise_for_status()
         week = self.week()
         self.assertEqual(week["notes"][0]["draft"]["coverStyle"], "journal")
-        self.assertEqual(len(set(week["rotation"][:6])), 6)
+        self.assertEqual(len(set(week["rotation"][:7])), 7)
         self.invoke.return_value = json.dumps(content("轮换"))
         other = self.post("generate", day="2026-12-30", onlyEmpty=True).raise_for_status().json()
         self.assertEqual(other["draft"]["coverStyle"], week["rotation"][1])

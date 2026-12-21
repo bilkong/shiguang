@@ -7,7 +7,7 @@ import pymupdf as fitz
 from playwright.sync_api import sync_playwright
 from docx import Document
 from docx.shared import Mm, Pt, RGBColor
-from docx.oxml import parse_xml
+from docx.oxml import OxmlElement, parse_xml
 from docx.oxml.ns import qn
 from latex2mathml.converter import convert as mathml
 from mathml2omml import convert as omml
@@ -16,6 +16,7 @@ from .service import ROOT
 from .models import Render
 from .review import EMPHASIS, TABLE_CSS, html_table, word_table
 from .exam import heading
+from . import chinese_workshop as cn, templates
 from .layout import PAPER, SPACE, word_layout, impose, margins
 
 KATEX = ROOT / "frontend/node_modules/katex/dist"
@@ -102,11 +103,24 @@ def rows(req):
     number = 0
     table_number = 0
     for index, section in enumerate(req.material.sections, 1):
-        yield "heading", heading(index, section) if exam else section.heading, None
-        if section.passage:
-            yield "passage", section.passage, None
+        layout = req.layouts.get(str(index))
+        if layout and layout.id == 'reading':
+            layout = req.readingLayout
+        composition = layout and (cn.COMPOSITION.search(layout.kind) or cn.COMPOSITION.search(section.heading))
+        heading_text = heading(index, section) if exam else section.heading
+        if layout and not layout.sectionNumbers and exam:
+            heading_text = heading_text.split('、', 1)[-1]
+        yield "heading", heading_text, None
+        if section.reading:
+            yield from ((kind, line, None) for kind, line in cn.paragraphs(section))
+        elif section.passage:
+            if layout and layout.indent and layout.kind != '古诗词':
+                for line in section.passage.splitlines():
+                    yield 'prose', line.lstrip(), None
+            else:
+                yield "passage", section.passage, None
         style = section.reviewStyle if req.reviewLayout == "smart" else req.reviewLayout
-        if req.mode == "复习资料" and (style == "table" or (style == "smart" and section.columns)):
+        if not layout and not section.reading and req.mode == "复习资料" and (style == "table" or (style == "smart" and section.columns)):
             table_number += 1
             yield "table", f"表 {table_number}　{section.caption or section.heading}", section
             continue
@@ -125,19 +139,32 @@ def rows(req):
                     req.color,
                 ),
             )
-        for i in section.items:
+        for local, i in enumerate(section.items, 1):
             number += 1
             prefix = f"{number}. （{i.score} 分）" if exam else ""
+            if (section.reading or layout) and not exam and not section.readingKey:
+                prefix = f"{local}. "
+            if layout and not layout.questionNumbers:
+                prefix = f"（{i.score} 分）" if exam else ""
             text = i.text
+            if layout and not section.readingKey and not section.reading:
+                text = re.sub(r'^\s*\d+[.．、]\s+', '', text)
             if req.mode == "复习资料" and section.columns:
                 text = "\n".join(
                     f"【{name}】" + EMPHASIS.sub(r"\1", value)
                     for name, value in zip(section.columns, [i.text, *i.cells])
                 )
             if i.options:
-                choices = [
-                    f"{chr(65 + k)}. {option}" for k, option in enumerate(i.options)
-                ]
+                choices = []
+                for k, option in enumerate(i.options):
+                    label = chr(65+k)
+                    if layout and layout.optionStyle == 'bracket':
+                        label = f'（{label}）'
+                    elif layout and layout.optionStyle == 'pause':
+                        label += '、'
+                    else:
+                        label += '.'
+                    choices.append(f'{label} {option}')
                 text += "\n" + (
                     "　　" if all(len(v) <= 7 for v in choices) else "\n"
                 ).join(choices)
@@ -145,12 +172,51 @@ def rows(req):
                 i.options
                 or section.heading in ("填空题", "判断题", "看拼音写词语", "古诗文默写")
             )
-            yield "compact" if compact else "question", prefix + text, i.figure
+            if layout and (exam or not i.answer) and not req.teacher and req.space != "none":
+                # Numbered writing requirements belong to one prompt and share one answer area.
+                if composition:
+                    count = layout.simple if layout.lines and not i.options else 0
+                    yield f"reading{count}", prefix + text, i.figure
+                    continue
+                parts = cn.split_parts(text) if not i.options else None
+                intro, questions = parts or ("", [text])
+                for k, part in enumerate(questions):
+                    lead = prefix + (intro + "\n" if intro else "") if not k else ""
+                    count = cn.answer_space(part, i.options, layout)
+                    if layout.lines and not i.options and layout.area not in ('line','dashed') and not re.search(r'(?:^|\s)A[.．、]',part):
+                        count = count or layout.simple
+                    yield f"reading{count}", lead + cn.display_numbers(part, layout), i.figure if not k else None
+            else:
+                if layout and not composition:
+                    text = cn.display_numbers(text, layout)
+                yield "compact" if compact else "question", prefix + text, i.figure
             if not exam or req.teacher:
-                if i.answer:
-                    yield "solution", "参考答案  " + i.answer, None
-                if i.explanation:
-                    yield "solution", "解析  " + i.explanation, None
+                for label, value in (("参考答案  ", i.answer), ("解析  ", i.explanation)):
+                    if value:
+                        if layout and not composition:
+                            value = cn.display_numbers(value, layout)
+                        yield "solution", label + value, None
+
+
+def styled_rows(req):
+    index = count = 0
+    layout = None
+    for kind,text,fig in rows(req):
+        before = False
+        side = 0
+        if kind == 'heading':
+            index += 1
+            count = 0
+            layout = req.layouts.get(str(index))
+            before = bool(layout and layout.newPage and index > 1)
+        if layout and kind.startswith('reading'):
+            if layout.perPage and count >= layout.perPage:
+                before = True
+                count = 0
+            if layout.columns == 2:
+                side = 1 + count % 2
+            count += 1
+        yield kind, text, fig, layout, before, side
 
 
 def write_text(p, text):
@@ -187,12 +253,25 @@ def word(req):
         qn("w:eastAsia"),
         "Microsoft YaHei" if sys.platform == "win32" else "PingFang SC",
     )
-    for kind, text, fig in [("title", req.material.title, None), *rows(req)]:
+    pair = None
+    for kind, text, fig, layout, before, side in [("title", req.material.title, None, None, False, 0), *styled_rows(req)]:
         if kind == "table":
             word_table(doc, req, fig, text, write_text, drawing_stream)
             continue
-        p = doc.add_paragraph()
+        target = doc
+        if side:
+            if side == 1:
+                if before:
+                    doc.add_page_break()
+                pair = doc.add_table(rows=1, cols=2)
+                pair.rows[0]._tr.get_or_add_trPr().append(OxmlElement('w:cantSplit'))
+            target = pair.cell(0,side-1)
+            p = target.paragraphs[0]
+        else:
+            p = doc.add_paragraph()
         fmt = p.paragraph_format
+        if before and not side:
+            fmt.page_break_before = True
         if kind == "picture":
             p.alignment = 1
             fmt.keep_with_next = True
@@ -200,14 +279,27 @@ def word(req):
             shape = p.add_run().add_picture(io.BytesIO(fig), width=Mm(150))
             shape._inline.docPr.set("descr", text)
             continue
-        fmt.line_spacing = 1.4
+        fmt.line_spacing = layout.leading/100 if layout else 1.4
+        if layout and kind not in ('heading','solution'):
+            p.alignment = {'left':0,'center':1,'right':2,'justify':3}[layout.align]
+            if kind in ('prose','passage'):
+                fmt.space_after = Pt(layout.paragraphGap)
+            else:
+                fmt.space_before = Pt(layout.gap)
         fmt.keep_with_next = kind in ("title", "heading") or bool(fig)
         fmt.keep_together = len(text) < 450
+        if kind == "prose":
+            fmt.first_line_indent = Pt(layout.size * layout.indent if layout else 0)
         if kind in ("title", "meta"):
             p.alignment = 1
         if kind == "question" and not fig and space:
             fmt.space_after = Mm(space)
         for r in write_text(p, text):
+            if layout:
+                r.font.size = Pt(layout.size)
+                if layout.font != '默认':
+                    r.font.name = layout.font
+                    r._element.rPr.rFonts.set(qn('w:eastAsia'), layout.font)
             if kind in ("heading", "title"):
                 r.bold = True
                 r.font.size = Pt(18 if kind == "title" else 14)
@@ -216,10 +308,37 @@ def word(req):
                     "077668" if kind == "solution" else "2055AA"
                 )
         if fig:
-            doc.add_picture(drawing_stream(fig), width=Mm(65))
-            doc.paragraphs[-1].alignment = 1
+            picture = target.add_paragraph()
+            picture.add_run().add_picture(drawing_stream(fig), width=Mm(54 if side else 65))
+            picture.alignment = 1
+            fmt = picture.paragraph_format
             if space and kind == "question":
-                doc.paragraphs[-1].paragraph_format.space_after = Mm(space)
+                fmt.space_after = Mm(space)
+        if kind.startswith('reading'):
+            count = int(kind[7:])
+            spacing = layout.spacing + (5 if req.space == 'large' else 0)
+            if count and layout.area not in ('line','dashed','blank'):
+                svg,width,_ = templates.guide(layout,count,spacing)
+                fmt.keep_with_next = True
+                with fitz.open(stream=svg.encode(),filetype='svg') as drawing:
+                    image = drawing[0].get_pixmap(matrix=fitz.Matrix(2,2)).tobytes()
+                target.add_paragraph().add_run().add_picture(io.BytesIO(image),width=Pt(width))
+                continue
+            for _ in range(count):
+                fmt.keep_with_next = True
+                fmt.space_after = Pt(0)
+                line = target.add_paragraph()
+                fmt = line.paragraph_format
+                fmt.line_spacing = Pt(spacing)
+                if layout.area == 'blank':
+                    continue
+                borders = OxmlElement('w:pBdr')
+                for edge in ('bottom', 'between'):
+                    rule = OxmlElement('w:' + edge)
+                    rule.set(qn('w:val'), 'dashed' if layout.area == 'dashed' else 'single')
+                    rule.set(qn('w:sz'), '4')
+                    borders.append(rule)
+                line._p.get_or_add_pPr().insert_element_before(borders, 'w:spacing')
     buf = io.BytesIO()
     doc.save(buf)
     return buf.getvalue()
@@ -234,7 +353,28 @@ def rich(text):
 
 def pdf(req):
     body = f"<h1>{rich(req.material.title)}</h1>"
-    for kind, text, fig in rows(req):
+    pair = False
+    for kind, text, fig, layout, before, side in styled_rows(req):
+        if pair and side != 2:
+            body += '</div>'
+            pair = False
+        style = 'break-before:page;' if before else ''
+        if side == 1:
+            body += f'<div style="{style}display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12pt;break-inside:avoid">'
+            pair = True
+            style = ''
+        if layout:
+            if layout.font != '默认':
+                style += f'font-family:{layout.font};'
+            if kind not in ('heading','solution'):
+                style += f'font-size:{layout.size}pt;line-height:{layout.leading/100};text-align:{layout.align};'
+                if kind in ('prose','passage'):
+                    style += f'margin:0 0 {layout.paragraphGap}pt;'
+                else:
+                    style += f'margin-top:{layout.gap}pt;'
+                if kind == 'prose':
+                    style += f'text-indent:{layout.indent}em;'
+
         if kind == "table":
             body += html_table(fig, text, rich, figure)
             continue
@@ -242,10 +382,26 @@ def pdf(req):
             encoded = b64encode(fig).decode("ascii")
             body += f'<img alt="{escape(text)}" style="display:block;width:150mm;max-width:100%;margin:3mm auto;break-after:avoid" src="data:image/png;base64,{encoded}">'
             continue
-        body += f'<div class="{kind}">{rich(text)}{figure(fig) if fig else ""}</div>'
+        if kind.startswith('reading'):
+            count = int(kind[7:])
+            spacing = layout.spacing + (5 if req.space == 'large' else 0)
+            if layout.area in ('line','blank','dashed'):
+                edge = {'line':'solid','blank':'none','dashed':'dashed'}[layout.area]
+                lines = f'<div style="height:{spacing}pt;border-bottom:0.5pt {edge} #555"></div>' * count
+            elif count:
+                svg,width,height = templates.guide(layout,count,spacing)
+                lines = svg.replace('<svg ',f'<svg style="width:{width}pt;height:auto;max-width:100%;margin:4pt 0" ')
+            else:
+                lines = ''
+            body += f'<div class="compact" style="{style}">{rich(text)}{figure(fig) if fig else ""}{lines}</div>'
+        else:
+            body += f'<div class="{kind}" style="{style}">{rich(text)}{figure(fig) if fig else ""}</div>'
+    if pair:
+        body += '</div>'
     css = """body{font:11.5pt/1.75 "PingFang SC","Microsoft YaHei",sans-serif;color:#181818;white-space:pre-wrap;overflow-wrap:anywhere;margin:0}
     h1,.meta{text-align:center;break-after:avoid}h1{font-size:19pt;margin:0 0 12pt}.heading{font-size:14pt;font-weight:bold;border-bottom:1px solid;padding:4px 8px;margin:14pt 0 6pt;break-after:avoid}
     .solution{font-size:10.5pt;padding:5px 10px;background:#f6f6f6}.passage{font-size:11pt;line-height:1.8;margin:6pt 0}.question,.compact{margin:9pt 0 4pt;break-inside:avoid}.space{height:34pt}svg{display:block;margin:10px auto}.katex{white-space:normal}"""
+    css += '.prose{orphans:2;widows:2}svg{max-width:100%}'
     if req.mode == "复习资料" and req.reviewLayout != "text":
         css += TABLE_CSS
         if req.color:
