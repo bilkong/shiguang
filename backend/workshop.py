@@ -18,7 +18,7 @@ from fastapi import APIRouter, HTTPException, Response
 from pydantic import BaseModel, Field, ValidationError, model_validator
 
 from . import finished_layout as layout_rules
-from . import chinese_workshop, content_rules, rule_center, service, workshop_chapters as chapter_rules, workshop_json
+from . import chinese_workshop, content_rules, rule_center, service, workshop_chapters as chapter_rules, workshop_json, workshop_days
 from .delivery import Brief, database, get, unlocked
 from .documents import LOCK
 from .illustrations import ART
@@ -74,6 +74,7 @@ class File(BaseModel):
     lengthMode: Literal["auto", "short", "chapters"] = "auto"
     chapters: list[chapter_rules.Chapter] = Field(default_factory=list, max_length=6)
     partial: list[Section] = Field(default_factory=list)
+    pendingDay: Section | None = None
     imported: Literal["","pdf","docx","png","jpg"] = ""
     content: str = Field("",max_length=42_000_000)
 
@@ -171,6 +172,7 @@ def store(db, key, space, *, worker=False):
             f.approved = False
         if before and (before.name, before.kind, before.instruction, before.lengthMode) != (f.name, f.kind, f.instruction, f.lengthMode):
             f.partial = []
+            f.pendingDay = None
             f.chapters = []
     space.version += 1
     blob = zlib.compress(space.model_dump_json(exclude_defaults=True).encode())
@@ -178,7 +180,7 @@ def store(db, key, space, *, worker=False):
     if old.files != space.files:
         # Retain existing link for reference, but never offer stale copy after file changes.
         def snapshot(s):
-            return [f.model_dump(exclude={"approved","previous","error","instruction","partial","chapters","lengthMode"}) for f in s.files]
+            return [f.model_dump(exclude={"approved","previous","error","instruction","partial","pendingDay","chapters","lengthMode"}) for f in s.files]
         if snapshot(old) != snapshot(space):
             db.execute("UPDATE goods SET source=NULL WHERE id=?", (key,))
             db.execute("INSERT OR REPLACE INTO revised VALUES(?)", (key,))
@@ -516,6 +518,10 @@ async def ask(prompt, context, schema, notify=None):
     try:
         start = raw.index('{')
         end = raw.rfind('}')
+        if schema is Material and context.get('本批日期'):
+            # Preserve the actual tail, including any partial item after the last complete object.
+            payload = raw[start:].rstrip().removesuffix('```').rstrip()
+            return manuscript(payload, context)
         if end < start:
             raise json.JSONDecodeError('Missing closing brace', raw, len(raw))
         payload = raw[start:end+1]
@@ -663,6 +669,57 @@ def daily_count(f):
     return int(match[1]) if match else None
 
 
+async def single_day(prompt, request, f, day, expected, notify):
+    previous = f.pendingDay
+    remaining = expected
+    if previous:
+        if not expected or len(previous.items) >= expected or not re.match(rf'^\s*第\s*0*{day}\s*天', previous.heading):
+            raise HTTPException(409, '当天暂存内容与计划不符，请检查制作要求。')
+        remaining -= len(previous.items)
+        request['已完成'] = dict(材料=previous.passage, 题面=[item.text for item in previous.items])
+        prompt += (f'\n本次续写优先：第{day}天前{len(previous.items)}项已保存，仅返回剩余{remaining}项。'
+                   '仍用上述 sections 结构，保留日期标题，省略 passage。不重复已完成项，新增材料写在对应题干内。')
+    try:
+        material = await ask(prompt, request, Material, notify)
+    except HTTPException as exc:
+        error = exc.__cause__
+        if not isinstance(error, json.JSONDecodeError) or exc.status_code != 422:
+            raise
+        recovered = workshop_json.daily_prefix(error.doc, remaining)
+        if not recovered:
+            raise
+        data, complete = recovered
+        section = Section.model_validate(data)
+        if not re.match(rf'^\s*第\s*0*{day}\s*天', section.heading):
+            raise
+        if len({item.text.strip() for item in section.items}) != len(section.items):
+            raise
+        if not complete:
+            f.pendingDay = merge_day(previous, section, day)
+            raise
+        log.info('daily structural repair file=%s day=%d items=%d', f.id, day, len(section.items))
+        material = Material(title=f.name, sections=[section])
+    if previous:
+        if len(material.sections) != 1 or len(material.sections[0].items) != remaining:
+            raise HTTPException(422, f'续写应只返回第{day}天剩余{remaining}项，已保留当天进度。')
+        material.sections = [merge_day(previous, material.sections[0], day)]
+    return material
+
+
+def merge_day(previous, section, day):
+    if not previous:
+        return section
+    if (not re.match(rf'^\s*第\s*0*{day}\s*天', section.heading)
+            or (section.passage.strip() and section.passage.strip() != previous.passage.strip())):
+        raise HTTPException(422, '续写日期或材料不一致，已保留当天进度。')
+    items = previous.items + section.items
+    if len({item.text.strip() for item in items}) != len(items):
+        raise HTTPException(422, '续写中有重复题目，已保留当天进度。')
+    merged = previous.model_copy(deep=True)
+    merged.items.extend(section.items)
+    return merged
+
+
 async def write(context, f, days=None, notify=None):
     if f.kind == "tracker":
         match = re.search(r"(\d{1,3})\s*[天日]", f.instruction + " " + context["商品"])
@@ -697,12 +754,17 @@ async def write(context, f, days=None, notify=None):
         prompt += instructions
         if days:
             first,last=days
-            count=daily_count(f)
+            count = daily_count(f)
+            plans = {d:workshop_days.item_plan(f.instruction, d, count) for d in range(first, last+1)}
             prompt += f"""
 本批只写第{first}至第{last}天，严格{last-first+1}节，按日期连续，每节 heading 以实际“第N天”开头。同天材料共用 passage。
 全册要求仅供定位，不另写其他天、封面、说明、附页或答案章节。评分解析随题填，系统另行汇总。"""
-            if count:
+            if count and not f.pendingDay:
                 prompt += f"每天严格 {count} 条 items。"
+            else:
+                for day, (total, description) in plans.items():
+                    if total and description:
+                        prompt += f"\n第{day}天完整结构共{total}项：{description}。"
             context = dict(context, 本批日期=list(range(first,last+1)), 前批主题=[s.heading for s in f.partial[-3:]])
         if not days and not day_range(f):
             limits, extra = chapter_rules.instructions(f)
@@ -727,7 +789,12 @@ JSON 键与字符串用英文双引号，正文引用用“”或《》，换行
                                  if v and k not in ('minFiles','maxFiles','scale')}
         if days:
             context.pop('其他原稿', None)
-        material = await ask(prompt, dict(context, 本次文件=f.name, 类型=f.kind, 要求=f.instruction), Material, notify)
+        request = dict(context, 本次文件=f.name, 类型=f.kind,
+                       要求=workshop_days.scope(f.instruction, days) if days else f.instruction)
+        if days and first == last:
+            material = await single_day(prompt, request, f, first, plans[first][0], notify)
+        else:
+            material = await ask(prompt, request, Material, notify)
         for section in material.sections:
             section.ruleUse = usage
         if exercise:
@@ -747,14 +814,19 @@ JSON 键与字符串用英文双引号，正文引用用“”或《》，换行
                 for day, section in enumerate(material.sections,start):
                     if not re.match(rf"^\s*第\s*0*{day}\s*天",section.heading):
                         raise HTTPException(422,f"第 {day} 天的标题日期缺失或顺序错误。")
+                    count = plans[day][0]
                     if count and len(section.items)!=count:
-                        raise HTTPException(422,f"第 {day} 天需要 {count} 题，模型返回 {len(section.items)} 题。")
+                        raise HTTPException(422,f"第 {day} 天需要 {count} 项，模型返回 {len(section.items)} 项。")
         if f.kind == "exercise":
+            require_analysis = days and (f.pendingDay or (
+                '解析' in f.instruction and not re.search(r'(?:无需|不写|不要|不含|省略|不需要)(?:答案和|答案与)?解析', f.instruction)))
             for n, section in enumerate(material.sections, 1):
                 for k, item in enumerate(section.items, 1):
                     if guidance and not (item.score or item.options or item.answer.strip() or
                                          item.explanation.strip() or re.search(r"[?？]|第\s*\d+\s*题", item.text)):
                         continue
+                    if require_analysis and not item.explanation.strip():
+                        raise HTTPException(422, f"第{days[0]+n-1}天第{k}项缺少解析。")
                     if not item.answer.strip():
                         raise HTTPException(422, f"练习缺少答案（第{n}节第{k}条）。请将说明放入 passage，题目需填写 answer。")
     material.title = f.name
@@ -817,6 +889,8 @@ async def run_batch(body, emit=None):
 def batch_range(f, size):
     span = day_range(f)
     if span:
+        if f.pendingDay:
+            size = 1
         start = span[0]+len(f.partial)
         if start > span[1]:
             raise HTTPException(409,"分批记录与制作要求不符，请调整文件要求。")
@@ -908,6 +982,7 @@ async def make_one(key, space, title, f, days, emit=None, persist=None):
             for entry in space.files:
                 if entry.id==f.id or entry.parent==f.id:
                     entry.approved=False
+        f.pendingDay = None
         f.error = ""
     except (HTTPException,ValueError) as exc:
         message = exc.detail if isinstance(exc,HTTPException) else "生成内容未通过排版校验，请缩小单份文件范围。"
@@ -916,12 +991,19 @@ async def make_one(key, space, title, f, days, emit=None, persist=None):
         cause=exc.__cause__ or exc.__context__ or exc
         incomplete = isinstance(cause, json.JSONDecodeError) and code == 422 and (
             cause.pos >= len(cause.doc) or cause.msg.startswith('Unterminated string'))
+        if isinstance(cause, json.JSONDecodeError):
+            log.warning('%s json_error=%s line=%d column=%d offset=%d size=%d remaining=%d', tag,
+                        cause.msg, cause.lineno, cause.colno, cause.pos, len(cause.doc), len(cause.doc)-cause.pos)
         if incomplete:
             reason = outcome.get('finish')
             if reason == 'stop':
                 message = '模型报告正常结束，但返回的 JSON 不完整。已保留此前进度。'
             elif outcome.get('transport') == 'stream_eof' and reason == 'missing':
                 message = '数据流缺少结束标记，返回的 JSON 不完整。已保留此前进度。'
+            if validation_hint(cause) not in message:
+                message += f'（{validation_hint(cause)}）'
+            if f.pendingDay:
+                message += f' 已保存当天前{len(f.pendingDay.items)}项，继续时只补剩余项。'
             f.error = f"{label} · {message}（记录号 {trace}）"
         split_batch = bool(days and days[0] < days[1] and
                            outcome.get('finish') not in ('content_filter', 'tool_calls', 'function_call') and

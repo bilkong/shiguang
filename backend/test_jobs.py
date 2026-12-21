@@ -212,6 +212,30 @@ class QueueTests(unittest.TestCase):
         self.wait(self.submit(),'done')
         self.assertEqual(self.model.await_count,3)
 
+    def test_resume_last_day_items_in_queue(self):
+        from .test_workshop_days import reply
+        space = self.c.get(self.url).json()
+        space['files'][0].update(name='第11—20天', instruction='每天3题，写解析')
+        saved = self.c.post(self.url, json=space).raise_for_status().json()
+        previous = [json.loads(reply(1,2,3,day=n))['sections'][0] for n in range(11,20)]
+        saved['files'][0]['partial'] = previous
+        self.c.post(self.url,json=saved).raise_for_status()
+        self.model.side_effect = [reply(1,2,3,day=20).split('解析3')[0], reply(3,day=20,passage='')]
+        jid = self.submit()
+        self.wait(jid,'failed')
+        self.assertEqual(self.model.await_count,1)
+        first = self.c.get(self.url).json()['files'][0]
+        self.assertEqual(len(first['pendingDay']['items']),2)
+        self.assertEqual(len(first['partial']),9)
+        self.action(jid,'retry')
+        self.wait(jid,'done')
+        done = self.c.get(self.url).json()['files'][0]
+        sections = done['source']['material']['sections']
+        self.assertEqual(sections[:-1],first['partial'])
+        self.assertEqual(len(sections[-1]['items']),3)
+        self.assertIsNone(done['pendingDay'])
+        self.assertEqual(self.model.await_count,2)
+
     def test_split_truncated_range_then_restore_batch_size(self):
         state = self.c.get(self.url).json()
         state['files'][0]['name'] = '第11-14天'

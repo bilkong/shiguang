@@ -65,6 +65,7 @@ type Doc = {
   lengthMode?: "auto" | "short" | "chapters";
   chapters?: {title:string; focus:string}[];
   partial?: { heading: string }[];
+  pendingDay?: { heading: string; items: unknown[] } | null;
   imported?: string;
   content?: string;
 };
@@ -299,7 +300,7 @@ export function Workshop({
   async function batch(one?: Doc) {
     if (
       one?.source &&
-      !one.partial?.length && !one.chapters?.length &&
+      !one.pendingDay && !one.partial?.length && !one.chapters?.length &&
       !confirm("重新制作这份文件？成功后可恢复上一次原稿。")
     )
       return;
@@ -865,13 +866,13 @@ export function Workshop({
                 <button
                   className="primary"
                   disabled={busy ||
-                    (complete && !files.some((d) => d.partial?.length || d.chapters?.length)) ||
+                    (complete && !files.some((d) => d.pendingDay || d.partial?.length || d.chapters?.length)) ||
                     !!draft
                   }
                   onClick={() => run(() => batch())}
                 >
                   <Sparkles size={16} />
-                  {files.some((d) => d.partial?.length || d.chapters?.length)
+                  {files.some((d) => d.pendingDay || d.partial?.length || d.chapters?.length)
                     ? "继续制作"
                     : complete
                       ? "制作完成"
@@ -941,9 +942,10 @@ export function Workshop({
                   <p className="ready">
                     已保存 {f.partial.length} 天 ·{" "}
                     {f.partial[f.partial.length - 1].heading}
-                    。继续时从下一天开始。
+                    。{!f.pendingDay && "继续时从下一天开始。"}
                   </p>
                 )}
+                {f.pendingDay && <p className="ready">{f.pendingDay.heading} · 已暂存 {f.pendingDay.items.length} 项</p>}
                 {f.error && <p className="error">{f.error}</p>}
                 <div className="fileTools">
                   {ok && (
@@ -995,7 +997,7 @@ export function Workshop({
                   )}
                   {!f.parent && !f.imported && (
                     <button onClick={() => run(() => batch(f))}>
-                      {f.partial?.length || f.chapters?.length
+                      {f.pendingDay || f.partial?.length || f.chapters?.length
                         ? "继续此文件"
                         : ok
                           ? "重新制作"

@@ -1,4 +1,4 @@
-"""Conservative JSON decoding for generated manuscripts. Never invent values or close a cut-off reply."""
+"""Conservative JSON decoding for generated manuscripts. Only recover fully parsed values in known daily envelopes."""
 import json
 import re
 
@@ -61,3 +61,63 @@ def decode(raw):
             if fixed is None:
                 raise
             raw = fixed
+
+
+def daily_prefix(raw, expected):
+    """Read a strict single-section prefix. Never synthesize a string or item field."""
+    if len(raw) > 64000:
+        return None
+    # Only accept this known envelope, with metadata before items.
+    head = re.match(r'\{\s*(?:"title"\s*:\s*"[^"\\\x00-\x1f]*"\s*,\s*)?"sections"\s*:\s*\[\s*\{', raw)
+    if not head:
+        return None
+    decoder = json.JSONDecoder(object_pairs_hook=_unique)
+    pos = head.end()
+    section = {}
+    try:
+        while True:
+            field = re.compile(r'\s*"(heading|passage|reading|items)"\s*:\s*').match(raw, pos)
+            if not field or field[1] in section:
+                return None
+            pos = field.end()
+            if field[1] == 'items':
+                break
+            value, pos = decoder.raw_decode(raw, pos)
+            if not isinstance(value, str):
+                return None
+            section[field[1]] = value
+            comma = re.compile(r'\s*,').match(raw, pos)
+            if not comma:
+                return None
+            pos = comma.end()
+        if not section.get('heading') or raw[pos:pos+1] != '[':
+            return None
+        pos += 1
+        items = section['items'] = []
+        while True:
+            pos = re.compile(r'\s*').match(raw, pos).end()
+            try:
+                item, pos = decoder.raw_decode(raw, pos)
+            except json.JSONDecodeError as exc:
+                if (items and expected and len(items) < expected and raw[pos:pos+1] in ('', '{')
+                        and (exc.pos == len(raw) or exc.msg.startswith('Unterminated string'))):
+                    return section, False
+                return None
+            if not isinstance(item, dict) or not all(isinstance(item.get(k), str) and item[k].strip()
+                                                     for k in ('text','answer','explanation')):
+                return None
+            items.append(item)
+            pos = re.compile(r'\s*').match(raw, pos).end()
+            if raw[pos:pos+1] == ',':
+                pos += 1
+                continue
+            tail = ''.join(raw[pos:].split())
+            if tail not in ('', ']', ']}', ']}]'):
+                return None
+            if expected and len(items) < expected and not tail:
+                return section, False
+            if (expected and len(items) == expected) or (not expected and tail):
+                return section, True
+            return None
+    except ValueError:
+        return None

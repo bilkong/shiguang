@@ -283,7 +283,7 @@ async def submit(body: Submission, request: Request):
             raise HTTPException(409,'商品已更新，请刷新后提交')
         files = [dict(id=d.id,name=d.name,state='queued',attempt=0,due=0,detail='',error='',saved=len(d.partial))
                  for d in space.files if not d.parent and not d.imported and
-                 (d.id == body.file if body.file else not d.source or d.partial or d.chapters)]
+                 (d.id == body.file if body.file else not d.source or d.partial or d.pendingDay or d.chapters)]
         if not files:
             raise HTTPException(422,'没有待制作的独立原稿')
         jid = db.execute("INSERT INTO production(product,active,priority,data) VALUES(?,1,0,'')", (body.key,)).lastrowid
