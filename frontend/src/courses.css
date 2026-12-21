@@ -7,7 +7,7 @@
 #teaching-links a:hover,#teaching-links a[aria-current]{background:#edf5ff}
 #teaching-links svg{width:40px;height:38px}
 #teaching-links small{display:block;font-size:12px;font-weight:400}
-#teaching-links a:last-child{grid-column:1/-1}
+#teaching-links a:last-child:nth-child(odd){grid-column:1/-1}
 .courseCalendar{color:#d1527a;padding:4px}
 .deskTool.tone4{--a:#b93c65;--t:#ffeef4}
 @media(min-width:991px){.desk .deskTools{grid-template-columns:repeat(5,minmax(0,1fr));gap:14px}.desk .deskTool{padding:16px;grid-template-columns:48px 1fr;gap:10px}.desk .deskTool>svg{width:48px;height:46px}.desk .deskTool strong{font-size:18px}}

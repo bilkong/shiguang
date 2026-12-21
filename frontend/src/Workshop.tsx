@@ -336,15 +336,20 @@ export function Workshop({
           back={() => nav({ id: String(item.id), tab: "files" }, { replace: true })}
           finished={{
             path: `${base}/file/${current.id}/pdf?v=${s.version}`,
-            layout: !job && (root?.source?.mode === "复习资料" || current.kind === "answers") &&
+            layout: (root?.source?.mode === "复习资料" || current.kind === "answers") &&
               root?.kind !== "award" && root?.kind !== "tracker" ? {
                 path: `${base}/layout/${current.id}`,
                 version: s.version,
                 saved: current.finishedLayout ?? null,
                 ai: root?.kind === "document" && current.kind !== "answers",
+                pending: job?.files.some(unit => unit.id === root?.id && unit.state !== "done"),
                 save: async finishedLayout => {
-                  await save(withFiles(s, files.map(f => f.id === current.id
-                    ? { ...f, finishedLayout, approved: false } : f)));
+                  const response = await api(`${base}/layout/${current.id}/save`, {
+                    version: s.version, layout: finishedLayout,
+                  });
+                  set(await response.json());
+                  await reload();
+                  await refresh();
                 },
               } : undefined,
             actions: <>

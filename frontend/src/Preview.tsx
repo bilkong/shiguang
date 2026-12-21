@@ -37,6 +37,7 @@ type LayoutOptions = {
   version: number;
   saved: FinishedLayout | null;
   ai: boolean;
+  pending?: boolean;
   save: (layout: FinishedLayout | null) => Promise<void>;
 };
 
@@ -393,12 +394,13 @@ export default function Preview({
                   {busy === "ai" ? "分析中…" : "AI 智能排版"}
                 </button>}
               </div>
-              {options.ai && <small>仅点击 AI 智能排版时发送讲义摘录，可能产生费用。</small>}
+              <small>{options.ai ? "仅点击 AI 智能排版时发送讲义摘录，可能产生费用。" : "智能排版在本机完成，AI 制表仅用于讲义。"}</small>
               <small role="status">
                 {draft?.mode === "ai" && `AI 选中 ${draft.tables.length} 节制表，`}
                 {dirty ? "当前为临时预览，保存后同步到导出并需重新审核。" : draft ? "已保存排版" : "当前为原稿排版"}
               </small>
-              <button className="outline full" disabled={!doc || !dirty} onClick={() => handleLayout("save")}>
+              {options.pending && <small>这份原稿还在制作队列中，完成后可保存排版。</small>}
+              <button className="outline full" disabled={!doc || !dirty || options.pending} onClick={() => handleLayout("save")}>
                 {busy === "save" ? "保存中…" : "保存排版"}
               </button>
               {dirty && <button onClick={() => chooseLayout(options.saved)}>放弃本次调整</button>}

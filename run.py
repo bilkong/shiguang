@@ -1,6 +1,7 @@
 """Local launcher shared by start.sh and start.bat."""
 
 from pathlib import Path
+import json
 import subprocess, sys, os, shutil, threading, webbrowser, time, urllib.request, socket
 
 ROOT = Path(__file__).resolve().parent
@@ -61,19 +62,34 @@ def open_when_ready(url):
             time.sleep(0.25)
 
 
+def open_existing(url):
+    """A second double-click should reopen the running workbench."""
+    try:
+        with urllib.request.urlopen(url + "openapi.json", timeout=3) as res:
+            info = json.load(res)
+        if isinstance(info, dict) and info.get("info", {}).get("title") == "拾光教研":
+            return webbrowser.open(url)
+    except (OSError, ValueError, AttributeError):
+        pass
+    return False
+
+
 if __name__ == "__main__":
-    setup()
     port = int(os.getenv("SHIGUANG_PORT", "8765"))
+    url = f"http://127.0.0.1:{port}/"
     with socket.socket() as s:
         if os.name != "nt":
             s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             s.bind(("127.0.0.1", port))
         except OSError:
+            if "--no-open" not in sys.argv and open_existing(url):
+                raise SystemExit(0)
             raise SystemExit("Port busy. Set SHIGUANG_PORT to another port.")
+    setup()
     if "--no-open" not in sys.argv:
         threading.Thread(
-            target=open_when_ready, args=(f"http://127.0.0.1:{port}/",), daemon=True
+            target=open_when_ready, args=(url,), daemon=True
         ).start()
     try:
         run(

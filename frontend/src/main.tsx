@@ -46,6 +46,7 @@ import { ReviewLayout, type Layout } from "./ReviewLayout";
 import type { Conversation } from "./RevisionChat";
 import "./style.css";
 const Courses = lazy(() => import("./Courses"));
+const Daily = lazy(() => import("./Daily"));
 const Preview = lazy(() => import("./Preview"));
 function Select({
   label,
@@ -140,7 +141,7 @@ function App() {
     fail("");
   }, [location.pathname]);
   useEffect(() => {
-    document.title = location.pathname === "/courses" ? "课程规划 · 拾光教研" : location.pathname === "/tasks" ? "任务中心 · 拾光教研" : location.pathname === "/products" ? "商品工坊 · 拾光教研" :
+    document.title = location.pathname === "/daily" ? "小红书日更 · 拾光教研" : location.pathname === "/courses" ? "课程规划 · 拾光教研" : location.pathname === "/tasks" ? "任务中心 · 拾光教研" : location.pathname === "/products" ? "商品工坊 · 拾光教研" :
       `${route ? (id < 0 ? "工作台" : modes[id]) : "页面不存在"}${route?.preview ? " · 预览" : ""} · 拾光教研`;
   }, [id, location.pathname]);
   function toggleSettings(tab?: "ai" | "search") {
@@ -290,7 +291,8 @@ function App() {
         </div>
       </header>
       <PageContent>
-        {location.pathname === "/courses" ? <Suspense fallback="正在打开课程规划…"><Courses/></Suspense> : location.pathname === "/tasks" ? <TaskCenter/> : location.pathname === "/products" ? <Products /> : !route ? (
+        {location.pathname === "/daily" ? <Suspense fallback="正在打开小红书日更…"><Daily/></Suspense> :
+        location.pathname === "/courses" ? <Suspense fallback="正在打开课程规划…"><Courses/></Suspense> : location.pathname === "/tasks" ? <TaskCenter/> : location.pathname === "/products" ? <Products /> : !route ? (
           <section className="panel">
             <h2>页面不存在</h2>
             <Link to="/">返回工作台</Link>

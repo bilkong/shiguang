@@ -125,6 +125,41 @@ class QueueTests(unittest.TestCase):
         self.wait(jid,'done')
         self.assertEqual(self.model.await_count,5)
 
+    def test_paused_layout_and_retry(self):
+        self.files(1,'abcd')
+        gate = threading.Event()
+        waiting = threading.Event()
+        calls = []
+
+        async def reply(cfg,messages,notify):
+            name = json.loads(messages[-1]['content'])['本次文件']
+            calls.append(name)
+            if name == 'b' and calls.count('b') == 1:
+                raise HTTPException(422,'缺少答案')
+            if name == 'c':
+                waiting.set()
+                while not gate.is_set():
+                    await asyncio.sleep(.01)
+            return test_batches.reply(1)
+
+        self.model.side_effect = reply
+        jid = self.submit(parallel=1)
+        self.assertTrue(waiting.wait(2))
+        self.action(jid, 'pause')
+        gate.set()
+        paused = self.wait(jid, 'paused')
+        self.assertEqual([f["state"] for f in paused["files"]], ["done","failed","done","queued"])
+        body = dict(version=paused["version"],layout=dict(mode='table'))
+        path = self.url+'/layout/a/save'
+        saved = self.c.post(path,json=body).raise_for_status().json()
+        self.assertEqual(self.c.post(path,json=body).status_code,409)
+        self.assertEqual(self.c.post(self.url,json=saved).status_code,409)
+        self.assertEqual(self.wait(jid,'paused')['version'],saved['version'])
+        self.action(jid,'retry')
+        self.wait(jid,'done')
+        self.assertEqual(calls, ['a','b','c','b','d'])
+        self.assertEqual(self.c.get(self.url).json()['files'][0]['finishedLayout']['mode'],'table')
+
     def test_restart_preserves_checkpoint(self):
         started=threading.Event()
         async def reply(cfg,messages,notify):

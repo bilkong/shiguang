@@ -27,7 +27,8 @@
 .deskProgress i{height:100%;display:block;background:linear-gradient(90deg,#4284f4,#3dc7ac)}
 .desk small.deskFail{color:#ba481e}
 .deskTools,.deskList{margin-top:13px}
-.deskTools{grid-template-columns:repeat(4,minmax(0,1fr))}
+.deskTools{grid-template-columns:repeat(3,minmax(0,1fr))}
+.deskTool.tone5{--t:#fff0f2;--a:#b43550}
 .deskTool{--t:#ebf4ff;--a:#2866d3;background:linear-gradient(145deg,var(--t),#fff 87%);display:grid;grid-template-columns:62px 1fr;gap:10px 12px;text-align:left;padding:18px 20px;color:inherit}
 .deskTool.tone1{--t:#e8faf3;--a:#00876e}.deskTool.tone2{--t:#f2eeff;--a:#7151d5}.deskTool.tone3{--t:#fff2e2;--a:#b64a12}
 .deskTool>svg{width:62px;height:52px}.deskTool strong{font-size:19px}.deskTool span,.deskTool b{grid-column:1/-1}

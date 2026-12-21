@@ -14,6 +14,7 @@ const tools = [
   ['梳理考点，制作单元或期末复习资料', '开始复习'],
   ['用图卡、故事和游戏设计亲子活动', '开始启蒙'],
   ['安排课次，制作发给家长的课程海报', '规划课程'],
+  ['每日选题、生成图文笔记，记录涨粉效果', '准备今日笔记'],
 ];
 const states = { running:'制作中', queued:'排队中', paused:'已暂停', pausing:'暂停中', failed:'制作异常', done:'制作完成', cancelled:'已取消' };
 type Item = Pick<Product, 'id' | 'title'>;
@@ -62,7 +63,7 @@ export function Home({open,settings}:{open:(i:number)=>void; settings:()=>void})
       <QueueSummary/>
     </div>
     <section><div className="deskRow"><h2>教学工具</h2><button onClick={settings}><Lightbulb size={16}/>配置 AI 与搜索服务</button></div>
-      <div className="deskTools">{[...modes,'课程规划'].map((name,i)=><button key={name} className={'deskTool tone'+i} onClick={()=>i===4?navigate("/courses"):open(i)}>
+      <div className="deskTools">{[...modes,'课程规划','小红书日更'].map((name,i)=><button key={name} className={'deskTool tone'+i} onClick={()=>i===5?navigate("/daily"):i===4?navigate("/courses"):open(i)}>
         <ToolIcon i={i}/><strong>{name}</strong><span>{tools[i][0]}</span><b>{tools[i][1]} <ArrowRight size={15}/></b>
       </button>)}</div>
     </section>

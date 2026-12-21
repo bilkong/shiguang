@@ -15,10 +15,10 @@ from typing import Literal
 import pymupdf
 from fastapi.requests import Request
 from fastapi import APIRouter, HTTPException, Response
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, ValidationError, model_validator
 
 from . import finished_layout as layout_rules
-from . import chinese_workshop, service, workshop_chapters as chapter_rules
+from . import chinese_workshop, service, workshop_chapters as chapter_rules, workshop_json
 from .delivery import Brief, database, get, unlocked
 from .documents import LOCK
 from .illustrations import ART
@@ -277,15 +277,46 @@ def bundle(space):
     return buf.getvalue()
 
 
-def layout_target(key, fid, body):
-    with database() as db:
-        space = load(db, key)
+def layout_file(space, fid, body):
     if space.version != body.version:
         raise HTTPException(409, "文件已更新，请刷新后重试。")
     file = next((f for f in space.files if f.id == fid), None)
     if not file or file.imported or source_for(space, file).mode != "复习资料":
         raise HTTPException(422, "该文件不支持重新排版。")
-    return space, file
+    return file
+
+
+def layout_target(key, fid, body):
+    with database() as db:
+        space = load(db, key)
+    return space, layout_file(space, fid, body)
+
+
+@router.post("/{key:int}/layout/{fid}/save")
+def save_layout(key: int, fid: str, body: layout_rules.PreviewRequest):
+    from . import jobs
+
+    # A layout-only change must not overwrite a sibling worker's checkpoint or
+    # invalidate the version of a paused job when it resumes.
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        space = load(db, key)
+        file = layout_file(space, fid, body)
+        row = db.execute("SELECT id FROM production WHERE product=? ORDER BY active DESC, id DESC LIMIT 1",
+                         (key,)).fetchone()
+        job = jobs.read(db, row[0]) if row else None
+        active = job is not None and job["state"] in jobs.ACTIVE
+        if active:
+            if job["version"] != space.version:
+                raise HTTPException(409, "任务版本已更新，请刷新后重试。")
+            if any(unit["id"] == (file.parent or fid) and unit["state"] != "done" for unit in job["files"]):
+                raise HTTPException(409, "该原稿尚未制作完成，暂时只能预览排版。")
+        file.finishedLayout = body.layout
+        store(db, key, space, worker=active)
+        if job and (active or job["state"] == "failed") and job["version"] == body.version:
+            job["version"] = space.version
+            jobs.write(db, job)
+        return space
 
 
 @router.post("/{key:int}/layout/{fid}/preview")
@@ -377,6 +408,79 @@ class Task(BaseModel):
     changes: list[str] = Field(default_factory=list, max_length=20)
 
 
+def manuscript(raw, context):
+    """Normalize unambiguous formatting variants only, then validate the actual content."""
+    data = workshop_json.decode(raw)
+    if not isinstance(data, dict):
+        return Material.model_validate(data)
+    chapter = context.get("本章")
+    if chapter and "sections" not in data and "items" in data:
+        data = {"sections": [data]}
+    data["title"] = context["本次文件"]
+    sections = data.get("sections")
+    if isinstance(sections, dict) and "items" in sections:
+        sections = data["sections"] = [sections]
+    if not isinstance(sections, list):
+        return Material.model_validate(data)
+    for section in sections:
+        if not isinstance(section, dict):
+            continue
+        if chapter:
+            section["heading"] = chapter["title"]
+        for key in ("columns", "passage", "caption", "pictures"):
+            if section.get(key) is None:
+                section.pop(key, None)
+        passage = section.get("passage")
+        if isinstance(passage, list) and all(isinstance(p, str) for p in passage):
+            section["passage"] = "\n".join(passage)
+        items = section.get("items")
+        if not isinstance(items, list):
+            continue
+        columns = section.get("columns")
+        for i, item in enumerate(items):
+            if isinstance(item, str):
+                item = items[i] = {"text": item}
+            if not isinstance(item, dict):
+                continue
+            for key in ("cells", "answer", "explanation", "options", "score"):
+                if item.get(key) is None:
+                    item.pop(key, None)
+            for key in ("answer", "explanation"):
+                value = item.get(key)
+                if isinstance(value, list) and all(isinstance(p, str) for p in value):
+                    item[key] = "\n".join(value)
+                elif type(value) in (int, float):
+                    item[key] = str(value)
+            cells = item.get("cells")
+            if isinstance(columns, list) and columns and isinstance(cells, list) and len(cells) == len(columns):
+                if cells[0] and (not item.get("text") or item["text"] == cells[0]):
+                    item["text"], item["cells"] = cells[0], cells[1:]
+    return Material.model_validate(data)
+
+
+def validation_hint(exc):
+    # Keep prompts, answers, and raw model output out of task notifications and logs.
+    if isinstance(exc, json.JSONDecodeError):
+        reason = {"Expecting ',' delimiter": "引号或分隔符错误", "Expecting ':' delimiter": "缺少冒号",
+                  "Expecting property name enclosed in double quotes": "字段名格式错误",
+                  "Unterminated string starting at": "字符串未闭合", "Extra data": "存在多个对象"}.get(exc.msg, "格式错误")
+        if exc.pos >= len(exc.doc):
+            reason = "回复不完整"
+        return f"JSON 第 {exc.lineno} 行第 {exc.colno} 列{reason}"
+    if str(exc) == "重复字段":
+        return "JSON 中有重复字段"
+    if not isinstance(exc, ValidationError):
+        return "未找到完整的 JSON 对象"
+    error = exc.errors(include_input=False, include_url=False)[0]
+    location = ".".join(map(str, error["loc"])) or "根对象"
+    if error["type"] == "value_error" and "表格" in error["msg"]:
+        return f"{location} 表格列数与行内容不匹配"
+    reason = {"missing": "缺少必填字段", "string_type": "应为文本", "list_type": "应为数组",
+              "too_short": "条目过少", "too_long": "条目过多", "json_invalid": "JSON 格式错误",
+              "string_too_long": "文本过长", "string_too_short": "文本为空"}.get(error["type"], "格式不符")
+    return f"{location} {reason}"
+
+
 async def ask(prompt, context, schema, notify=None):
     messages = [
         {"role":"system","content":prompt + "\n只返回一个合法 JSON 对象。"},
@@ -391,9 +495,14 @@ async def ask(prompt, context, schema, notify=None):
     else:
         raw = await service.invoke(service.config("ai"), messages)
     try:
-        return schema.model_validate_json(raw[raw.index("{"):raw.rindex("}")+1])
+        payload = raw[raw.index("{"):raw.rindex("}")+1]
+        if schema is Material:
+            return manuscript(payload, context)
+        if schema is chapter_rules.Outline:
+            return schema.model_validate(workshop_json.decode(payload))
+        return schema.model_validate_json(payload)
     except ValueError as exc:
-        raise HTTPException(422, "AI 输出的结构不完整，请调整要求后重试。原有内容已保留。") from exc
+        raise HTTPException(422, f"AI 输出的结构不完整（{validation_hint(exc)}），请重试。原有内容已保留。") from exc
 
 
 @router.post("/ideas")
@@ -543,17 +652,18 @@ async def write(context, f, days=None, notify=None):
         material = Material(title=f.name, sections=[dict(heading="荣誉证书", items=[
             dict(text="亲爱的 __________ ：\n\n祝贺你完成《"+context["商品"]+"》！\n\n每一次认真尝试，都值得为自己鼓掌。\n\n颁发人 __________       日期 __________")])])
     else:
+        guidance = not days and chapter_rules.guidance_only(f)
+        exercise = f.kind == "exercise" and not guidance
         prompt = service.FORMAT + """
 只制作指定文件，不重复计划中其他文件。原创、适龄、可直接使用。按该文件的主题和内容自然分节，不自行安排天数、打卡或证书。
-exercise 每条必须写具体问题、独立的 answer 和 explanation。题干不能泄露答案，避免只能通过颜色判断的题目。
 需要图片的幼儿活动可在 section.pictures 选择下列已有图卡名称，最多6个。不可要求观察并不存在的图片。""" + "、".join(ART)
-        if f.kind == "document":
+        if f.kind == "document" and not f.chapters:
             prompt += """
 按内容混合排版。适合比较的字词辨析、阅读题型与答题方法、写作手法与示例，可在原有小节内设 columns（2至4个列名），每条 item.text 为首列短标签，item.cells 为其余各列字符串数组，长度为列数减一。
 连贯讲解、阅读原文、范文和练习保留段落，不设 columns 或 cells。不增加章节，不输出 Markdown 表格。"""
         if chinese_workshop.is_chinese(context, f.name, f.instruction):
             prompt += chinese_workshop.WRITE
-            if f.kind == "exercise":
+            if exercise:
                 prompt += chinese_workshop.EXERCISE
         if days:
             first,last=days
@@ -569,6 +679,24 @@ exercise 每条必须写具体问题、独立的 answer 和 explanation。题干
             limits, extra = chapter_rules.instructions(f)
             prompt += limits
             context = dict(context, **extra)
+        if exercise:
+            prompt += """
+本次是练习，所有 item 都是题，每题必须有非空的 text、answer、explanation 三个字符串。
+说明、导读、训练步骤、选文、选项池、背景材料均写入同节的 passage，不能作为独立 item。多则材料用换行分隔。
+配对和填表题把表格转成带编号的文本。评分点和解析写在 explanation。题干不得泄露答案，不用颜色判断。
+不要用 columns 或 cells。不要把答案单列成节。提交前逐题检查。格式示例：
+{"title":"文件名","sections":[{"heading":"标题","passage":"导读和材料","items":[{"text":"问题","answer":"参考答案","explanation":"依据和评分点"}]}]}"""
+        elif f.chapters:
+            prompt += """
+本次只用一个 section。讲解、例题、示范、评价清单均作为并列的 items，所有正文都写入 text 字符串。
+对照表按行写成【要点】讲解，留给成品排版处理。不得混用 columns、cells、嵌套小节或 Markdown 表格。
+格式示例：{"title":"文件名","sections":[{"heading":"章名","items":[{"text":"【要点】讲解"},{"text":"【示例】具体示范"}]}]}"""
+            if guidance:
+                prompt += "\n当前章明确无题，只写方法说明，不设题，不填答案。后续练习章另行生成。"
+        prompt += r"""
+JSON 语法自检：字段名与字符串边界用英文双引号，正文引用一律用中文弯引号“”或书名号《》，
+不要在正文中使用裸英文双引号。字符串内换行写作 \n，反斜线写作 \\，字段和数组项之间用英文逗号，末项不要加逗号。
+仅返回一个闭合完整的对象，不输出代码围栏、解释或第二个对象。"""
         material = await ask(prompt, dict(context, 本次文件=f.name, 类型=f.kind, 要求=f.instruction), Material, notify)
         if not days and not day_range(f):
             chapter_rules.validate(f, material.sections)
@@ -585,8 +713,14 @@ exercise 每条必须写具体问题、独立的 answer 和 explanation。题干
                         raise HTTPException(422,f"第 {day} 天的标题日期缺失或顺序错误。")
                     if count and len(section.items)!=count:
                         raise HTTPException(422,f"第 {day} 天需要 {count} 题，模型返回 {len(section.items)} 题。")
-        if f.kind == "exercise" and any(not i.answer.strip() for s in material.sections for i in s.items):
-            raise HTTPException(422, "练习缺少答案，请重试。")
+        if f.kind == "exercise":
+            for n, section in enumerate(material.sections, 1):
+                for k, item in enumerate(section.items, 1):
+                    if guidance and not (item.score or item.options or item.answer.strip() or
+                                         item.explanation.strip() or re.search(r"[?？]|第\s*\d+\s*题", item.text)):
+                        continue
+                    if not item.answer.strip():
+                        raise HTTPException(422, f"练习缺少答案（第{n}节第{k}条）。请将说明放入 passage，题目需填写 answer。")
     material.title = f.name
     mode = "幼儿早教" if any(s.pictures for s in material.sections) else "复习资料"
     return Render(mode=mode, material=material, output="pdf", teacher=False, color=True)
@@ -702,6 +836,8 @@ async def make_one(key, space, title, f, days, emit=None, persist=None):
         if (days and days[1]<span[1]) or (split and len(sections) < len(f.chapters)):
             f.partial = sections
         else:
+            if f.kind == "exercise" and not any(i.answer.strip() for s in sections for i in s.items):
+                raise HTTPException(422, "全稿没有含答案的练习题，请检查分章要求。")
             result.material.sections = sections
             if any(s.pictures for s in sections):
                 result.mode = "幼儿早教"

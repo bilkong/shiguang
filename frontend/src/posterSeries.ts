@@ -8,7 +8,7 @@ const colors = {
 };
 
 export function paintSeries(c: CanvasRenderingContext2D, p: Poster, logo: boolean,
-                            names: string[], main: boolean) {
+                            names: string[], main: boolean, masthead?: string) {
   const [ink, accent, pop, tint] = colors[p.theme];
   const journal = p.style === 'journal', brush = p.style === 'ink', bold = p.style === 'editorial';
   const cover = main && !p.catalog;
@@ -25,6 +25,10 @@ export function paintSeries(c: CanvasRenderingContext2D, p: Poster, logo: boolea
     c.fillText(s,x,y,max);
   }
   function lines(s:string,top:number,size:number,width:number,count:number,x:number,color:string) {
+    if (masthead && s.includes('\n')) {
+      // Respect deliberate headline breaks in daily covers, even at large type sizes.
+      count = Math.min(count, s.split('\n').length);
+    }
     let rows:string[]=[];
     for (;size>=24;size-=2) {
       c.font=`800 ${size}px ${face}`;
@@ -64,7 +68,7 @@ export function paintSeries(c: CanvasRenderingContext2D, p: Poster, logo: boolea
     }
   }
   const fg=bold&&cover?'#ffffff':ink;
-  label(logo?'拾 光 教 研':'电 子 资 料',82,99,30,fg);
+  label(masthead ?? (logo?'拾 光 教 研':'电 子 资 料'),82,99,30,fg);
   if (cover && p.badge) {
     rect(688,53,306,66,journal||bold?pop:ink);
     label(p.badge,710,99,34,journal||bold?ink:paper,262);
@@ -76,7 +80,7 @@ export function paintSeries(c: CanvasRenderingContext2D, p: Poster, logo: boolea
       c.shadowColor='#11224422';c.shadowBlur=28;c.shadowOffsetY=15;
       rect(-460,-363,920,726,'#ffffff');c.shadowColor='transparent';
       rect(-148,-394,296,75,pop+'da');rect(-395,106,665,43,pop);
-      lines(p.title,-247,123,800,3,-396,ink);
+      lines(p.title,-247,masthead ? 110 : 123,800,3,-396,ink);
       lines(p.subtitle,180,45,802,2,-396,accent);
       c.restore();
       c.strokeStyle=accent;c.lineWidth=9;c.lineCap='round';c.beginPath();

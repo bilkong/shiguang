@@ -67,13 +67,15 @@ function Controls({job:j}:{job:Job}) {
   const [busy,set]=useState(false),[error,fail]=useState('');
   async function act(action:string){
     if(action==='cancel'&&!confirm('取消本次制作？将停止当前请求，保留已保存的文件和章节。已经发出的请求仍可能计费。')) return;
+    if(action==='retry' && j.state==='paused' && !confirm('继续排队中的文件并重试异常文件？将保留已完成的文件和已保存的章节，调用 AI 可能产生费用。')) return;
     set(true); fail('');
     try {await api(`jobs/${j.id}/${action}`,{}); await reload();}
     catch(e){fail((e as Error).message);}finally{set(false);}
   }
   return <div className="jobActions">
     {['running','queued'].includes(j.state)&&<><button disabled={busy} onClick={()=>act('top')}><ArrowUpToLine/>置顶</button><button disabled={busy} onClick={()=>act('pause')} title="当前章节或批次保存后暂停"><Pause/>暂停</button></>}
-    {j.state==='paused'&&<button disabled={busy} onClick={()=>act('resume')}><Play/>继续制作</button>}
+    {j.state==='paused'&&<button disabled={busy} onClick={()=>act('resume')}><Play/>{j.files.some(f=>f.state==='failed')?'仅继续排队文件':'继续制作'}</button>}
+    {j.state==='paused'&&j.files.some(f=>f.state==='failed')&&<button disabled={busy} onClick={()=>act('retry')}><RotateCw/>继续并重试异常文件</button>}
     {j.state==='failed'&&<button disabled={busy} onClick={()=>act('retry')}><RotateCw/>重试失败文件</button>}
     {active(j)&&<button disabled={busy} onClick={()=>act('cancel')}>取消任务</button>}
     {error&&<span role="alert">{error}</span>}

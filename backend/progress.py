@@ -21,18 +21,21 @@ async def stream_chat(client, url, headers, payload, notify, *, review=False):
             return None
         response.raise_for_status()
         if "application/json" in response.headers.get("content-type", ""):
-            return json.loads(await response.aread())["choices"][0]["message"][
-                "content"
-            ]
+            choice = json.loads(await response.aread())["choices"][0]
+            if not review and choice.get("finish_reason") == "length":
+                raise HTTPException(502, "AI 输出达到模型长度上限，请减小每批内容。")
+            return choice["message"]["content"]
         text = ""
         last = 0
 
         def publish():
             headings = re.findall(r'"heading"\s*:\s*("(?:[^"\\]|\\.)*")', text)
-            notify(
-                chars=len(text),
-                heading=json.loads(headings[-1])[:48] if headings else "",
-            )
+            # A partial or malformed heading must not abort receipt of the full response.
+            try:
+                heading = json.loads(headings[-1])[:48] if headings else ""
+            except json.JSONDecodeError:
+                heading = ""
+            notify(chars=len(text), heading=heading)
 
         async for line in response.aiter_lines():
             if not line.startswith("data:"):
@@ -48,6 +51,8 @@ async def stream_chat(client, url, headers, payload, notify, *, review=False):
             if not event.get("choices"):
                 continue
             choice = event["choices"][0]
+            if not review and choice.get("finish_reason") == "length":
+                raise HTTPException(502, "AI 输出达到模型长度上限，请减小每批内容。")
             content = (choice.get("delta") or choice.get("message") or {}).get(
                 "content"
             )

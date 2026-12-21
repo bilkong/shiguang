@@ -14,10 +14,12 @@ from .delivery import router as delivery_router
 from .workshop import router as workshop_router
 
 from .courses import router as courses_router
+from .daily import router as daily_router
 from .jobs import router as job_router, lifespan
 
 app = FastAPI(title="拾光教研", lifespan=lifespan)
 app.include_router(courses_router)
+app.include_router(daily_router)
 app.include_router(job_router)
 app.include_router(delivery_router)
 app.include_router(workshop_router)
@@ -111,6 +113,7 @@ if (ROOT / "frontend/dist").exists():
         return FileResponse(ROOT / "frontend/dist/index.html")
 
     app.add_api_route("/courses", frontend_page, methods=["GET"], include_in_schema=False)
+    app.add_api_route("/daily", frontend_page, methods=["GET"], include_in_schema=False)
     app.add_api_route("/tasks", frontend_page, methods=["GET"], include_in_schema=False)
     app.add_api_route("/products", frontend_page, methods=["GET"], include_in_schema=False)
     for page in ("exams", "lessons", "review", "early"):

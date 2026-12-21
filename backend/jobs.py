@@ -302,8 +302,9 @@ async def control(jid:int, action:Literal['pause','resume','cancel','top','retry
             stop_clock(j)
         elif action == 'top' and state in ACTIVE:
             db.execute('UPDATE production SET priority=(SELECT MAX(priority)+1 FROM production) WHERE id=?',(jid,))
-        elif action == 'retry' and state == 'failed':
-            unlocked(db,j['key'])
+        elif action == 'retry' and state in ('failed', 'paused') and any(f['state']=='failed' for f in j['files']):
+            if state == 'failed':
+                unlocked(db,j['key'])
             if w.load(db,j['key']).version != j['version']:
                 raise HTTPException(409,'商品已更新，请在资料制作中重新提交失败的文件')
             for f in j['files']:
