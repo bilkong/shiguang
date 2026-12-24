@@ -40,6 +40,40 @@ class BatchTests(unittest.TestCase):
         return self.c.post("/api/workshop/batch",json=dict(
             key=1,version=version,file="a",days=days)).raise_for_status().json()
 
+    def test_plan_stream_and_adjustment(self):
+        body = dict(key=1, version=self.c.get(self.url).json()['version'], action='plan', stream=True)
+        output = json.dumps(dict(audience='学生',goal='加法',files=[dict(name='例题',kind='document',instruction='讲解')]))
+        calls = []
+        def provider(request):
+            calls.append(json.loads(request.content).get('stream',False))
+            self.assertEqual(request.extensions['timeout']['read'],360)
+            if len(calls)==2:
+                return httpx.Response(405)
+            if len(calls)==3:
+                return httpx.Response(200,json={'choices':[{'message':{'content':output}}]})
+            if len(calls)==4:
+                raise httpx.ReadTimeout('private')
+            event = json.dumps({'choices':[{'delta':{'content':output,'reasoning_content':'private'}}]})
+            return httpx.Response(200,text='data: '+event+'\n\ndata: [DONE]\n\n',headers={'content-type':'text/event-stream'})
+        def send():
+            response=self.c.post('/api/workshop/task',json=body).raise_for_status()
+            self.assertNotIn('private',response.text)
+            return [json.loads(line) for line in response.iter_lines()]
+        with patch.object(service,'config',return_value=dict(url='https://example.org',model='mock',key='')), \
+             patch.object(service.httpx,'AsyncClient',partial(httpx.AsyncClient,transport=httpx.MockTransport(provider))):
+            events=send()
+            self.assertTrue(any(e.get('connected') for e in events))
+            self.assertTrue(any(e.get('chars')==len(output) for e in events))
+            self.assertNotIn('例题',str(events[:-1]))
+            body.update(draft=events[-1]['result'],changes=['微调'])
+            events=send()
+            self.assertTrue(any(e.get('fallback') for e in events))
+            self.assertEqual(events[-1]['result']['goal'],'加法')
+            error=send()[-1]['error']
+            self.assertIn('6分钟',error)
+            self.assertIn('记录号',error)
+            self.assertEqual(calls,[True,True,False,True])
+
     def test_topic_plan_rejects_unrequested_schedule(self):
         body=dict(key=1,version=self.c.get(self.url).json()["version"],action="plan")
         def proposed(instruction):

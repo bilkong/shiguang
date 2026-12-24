@@ -540,13 +540,6 @@ dialog::backdrop {
 dialog .seg {
   margin-top: 22px;
 }
-.seg.review-layout {
-  margin-bottom: 7px;
-}
-.review-layout button {
-  font-size: 13px;
-  white-space: nowrap;
-}
 .seg button {
   flex: 1;
   padding: 7px 0;

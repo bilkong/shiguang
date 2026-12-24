@@ -42,7 +42,6 @@ import { JobProvider, TaskNav, TaskCenter } from "./Tasks";
 import { Products } from "./Products";
 import { Progress, generateStream, type Step } from "./Progress";
 import { pages, readRoute } from "./routes";
-import { ReviewLayout, type Layout } from "./ReviewLayout";
 import type { Conversation } from "./RevisionChat";
 import "./style.css";
 const Rules = lazy(() => import("./Rules"));
@@ -93,7 +92,6 @@ function App() {
     new Map<string, { id: number; result: Result; kind: string }>(),
   );
   const cached = route?.preview ? previews.current.get(route.preview) : undefined;
-  const [reviewLayout, setReviewLayout] = useState<Layout>("smart");
   const chineseSample = id === 2 && route?.preview === "chinese";
   const demo = route?.preview === "sample" || chineseSample;
   const result = demo
@@ -218,7 +216,6 @@ function App() {
           ? { ...early, mode: modes[id], kind }
           : {
               ...fields,
-              ...(id === 2 ? { reviewLayout } : {}),
               ...(id === 0
                 ? {
                     plan: plan.map((p) => ({
@@ -236,11 +233,9 @@ function App() {
       );
       if (controller.signal.aborted) return;
       setStep((prev) => ({ ...prev, stage: "layout" }));
-      if (id === 2) data.reviewLayout = reviewLayout;
       try {
         const response = await api("render", {
           material: data.material,
-          reviewLayout: data.reviewLayout,
           mode: modes[id],
           color: id !== 0,
           teacher: false,
@@ -315,7 +310,6 @@ function App() {
               kind={cached?.kind ?? kind}
               id={id}
               result={result}
-              defaultLayout={result.reviewLayout ?? reviewLayout}
               demo={demo}
               back={() => open(id)}
             />
@@ -450,9 +444,7 @@ function App() {
                         />
                       </label>
                       <h3>{["出卷", "备课", "复习"][id]}要求</h3>
-                      {id === 2 && (
-                        <ReviewLayout value={reviewLayout} change={setReviewLayout} />
-                      )}
+                      {id === 2 && <small>拾光讲义会根据内容自动选择正文、表格和图示。</small>}
                       <div className={id === 0 ? "fields three" : ""}>
                         <Select
                           label={["试卷类型", "课时安排", "复习类型"][id]}

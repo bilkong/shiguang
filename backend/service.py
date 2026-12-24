@@ -191,7 +191,7 @@ def public(name):
     return cfg
 
 
-async def invoke(cfg, messages=None, query=None, notify=None, *, review=False):
+async def invoke(cfg, messages=None, query=None, notify=None, *, review=False, read_timeout=None):
     search = query is not None
     if search and cfg.get("provider") == "openwebsearch":
         return await open_search(query, cfg["engines"], cfg["limit"])
@@ -209,11 +209,14 @@ async def invoke(cfg, messages=None, query=None, notify=None, *, review=False):
     if review:
         payload["max_tokens"] = MAX_TOKENS
     try:
-        async with httpx.AsyncClient(timeout=35 if search else 240) as client:
+        timeout = 35 if search else 240
+        if read_timeout is not None and not search:
+            timeout = httpx.Timeout(240, read=read_timeout, connect=30)
+        async with httpx.AsyncClient(timeout=timeout) as client:
             if notify and not search:
                 text = await stream_chat(
                     client, cfg["url"] + "/chat/completions", headers, payload, notify,
-                    review=review,
+                    review=review, report_connection=read_timeout is not None,
                 )
                 if text is not None:
                     return text.strip()
@@ -310,9 +313,9 @@ async def generate(req: RequestData | EarlyRequest, report=None):
             )
         )
         info = req.model_dump(
-            exclude={"online", "reviewLayout"}
+            exclude={"online"}
             if req.mode == "智能出卷"
-            else {"online", "score", "difficulty", "reviewLayout"}
+            else {"online", "score", "difficulty"}
         )
         if req.plan:
             info["plan"] = [{**p.model_dump(), "scores": p.scores()} for p in req.plan]
@@ -320,25 +323,21 @@ async def generate(req: RequestData | EarlyRequest, report=None):
             info.pop("plan", None)
         prompt = school_prompt(req)
         if req.mode == "复习资料":
-            if req.reviewLayout != "text":
-                if req.reviewLayout == "smart":
-                    prompt += """
+            prompt += """
 智能排版：先按教学目的划分小节，以连贯的分段讲解为主。只在重点需要横向对比、归纳或记忆时用表格。
 复习导航、阅读思路、写作指导、范文、例题推导与巩固练习保留正文结构，只写 heading、items 及必要的 passage，正文禁止设置 columns 或 cells。
 重点词义、原文与译文、易混概念、公式适用条件等有对照价值的内容，单独成节使用表格。综合复习应有讲解和重点对照，单一主题按需要取舍，不凑表。
-同一考点可先用 passage 写一小段导读，再列重点表。遵从用户指定的局部排版。"""
-                else:
-                    prompt += "表格优先：按考点分节，每节整理成一个有意义的对照表。"
-                prompt += """
+同一考点可先用 passage 写一小段导读，再列重点表。遵从用户指定的局部排版。
 以下结构仅用于表格小节，每行一个篇目、知识点或练习。
 表格 section 必须含 heading（考点标题）、caption（简短表名，不加表号）、columns（2到4个列名）、items。
 每个 item.text 是首列短标签，其余各列依次写入 cells 字符串数组，长度必须是列数减一。不要输出 Markdown 表格，不要重复写列名。
 以 **重点** 标注关键译文、易错字或结论。长内容按要点换行，每格尽量在150字以内。练习将答案、解析放到相应列。
 按学科和内容设计列。"""
-                if req.subject == '语文':
-                    prompt += '文言现象可按类型、例句、说明列举。文言文可用篇目、字词、原句与翻译、主旨，明确区分原文和译文。现代文可用篇目、内容、手法、作用。'
-            else:
-                prompt += "采用纯文本分节讲解，保留分段、例题与解析，不使用表格、columns 或 cells。"
+            if req.subject == '语文':
+                hints = ' '.join((req.scope, req.kind, req.extra))
+                if chinese_workshop.handout_applies(dict(subject=req.subject, scene=req.mode, topic=rule_center.infer(hints), hints=hints)):
+                    prompt += '\n' + chinese_workshop.HANDOUT_ITEMS
+                prompt += '文言现象可按类型、例句、说明列举。文言文可用篇目、字词、原句与翻译、主旨，明确区分原文和译文。现代文可用篇目、内容、手法、作用。'
     hints = req.scope + ' ' + req.kind + ' ' + req.extra
     topic = rule_center.infer(hints)
     if not early and req.plan:

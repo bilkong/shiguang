@@ -90,7 +90,11 @@ class ReadingTests(unittest.TestCase):
         self.assertEqual(body.paragraph_format.first_line_indent.pt, 22)
         with pymupdf.open(stream=workshop.output(space, root, 'pdf'), filetype='pdf') as pdf:
             page = pdf[0]
-            rect = page.search_for(title)[0]
+            # Chrome may give the dash a separate font with different vertical metrics.
+            rect, *fragments = page.search_for(title)
+            for fragment in fragments:
+                self.assertAlmostEqual(fragment.x0, rect.x1, delta=1)
+                rect |= fragment
             self.assertAlmostEqual((rect.x0 + rect.x1) / 2, page.rect.width / 2, delta=1)
             self.assertAlmostEqual(page.search_for('①珠江口')[0].x0, 16 * 72 / 25.4 + 22, delta=1)
 

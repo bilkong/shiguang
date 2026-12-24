@@ -97,13 +97,15 @@ def word_table(doc, req, section, caption, write_text, draw):
             fmt.space_before = fmt.space_after = Pt(3)
             if not n:
                 shading = OxmlElement("w:shd")
-                shading.set(qn("w:fill"), "DDDDDD")
+                shading.set(qn("w:fill"), "DBEFE9" if req.handout and req.color else "DDDDDD")
                 cell._tc.get_or_add_tcPr().append(shading)
             for index, part in enumerate(EMPHASIS.split(value)):
                 for run in write_text(p, part):
                     run.font.size = Pt(10)
                     run.bold = not n or bool(index % 2)
-                    if req.color and index % 2:
+                    if req.color and req.handout and (not n or not col or index % 2):
+                        run.font.color.rgb = RGBColor.from_string('126960')
+                    elif req.color and index % 2:
                         run.font.color.rgb = RGBColor.from_string("B42318")
             if fig and col == 1:
                 p.add_run().add_picture(draw(fig), width=Mm(min(60, width * widths[col] / 100 - 6)))

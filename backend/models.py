@@ -5,7 +5,7 @@ SchoolMode = Literal["智能出卷", "备课资料", "复习资料"]
 
 
 Mode = SchoolMode | Literal["幼儿早教"]
-ReviewLayout = Literal["smart", "table", "text"]
+SectionStyle = Literal["smart", "table", "text"]
 
 
 class EarlyRequest(BaseModel):
@@ -32,7 +32,6 @@ class ExamPart(BaseModel):
 
 
 class RequestData(BaseModel):
-    reviewLayout: ReviewLayout = "smart"
     plan: list[ExamPart] | None = Field(None, min_length=1, max_length=12)
     mode: SchoolMode
     grade: str
@@ -126,7 +125,7 @@ class ReadingLayout(BaseModel):
 class Section(BaseModel):
     readingKey: bool = False
     ruleUse: RuleUse | None = None
-    reviewStyle: ReviewLayout = "smart"
+    reviewStyle: SectionStyle = "smart"
     columns: list[str] = Field(default_factory=list, max_length=4)
     caption: str = Field("", max_length=100)
     pictures: list[str] = Field(default_factory=list, max_length=6)
@@ -159,7 +158,6 @@ class Material(BaseModel):
 
 class MaterialRequest(BaseModel):
     standardLayout: bool = False
-    reviewLayout: ReviewLayout = "smart"
     material: Material
     mode: Mode
 
@@ -181,7 +179,11 @@ ParagraphKey = Annotated[str, Field(pattern=r'^(title|[1-9]\d{0,5}\.(heading|[pq
 ParagraphEdits = Annotated[dict[ParagraphKey, ParagraphEdit], Field(max_length=5000)]
 
 
+MaterialKind = Literal["document", "exercise", "mono", "answers", "tracker", "award"]
+
+
 class Render(MaterialRequest):
+    materialKind: MaterialKind = "document"
     edits: ParagraphEdits = Field(default_factory=dict)
     templateIds: dict[str, str] = Field(default_factory=dict, max_length=500)
     layouts: dict[str, ReadingLayout] = Field(default_factory=dict, max_length=500)
@@ -195,6 +197,10 @@ class Render(MaterialRequest):
     binding: bool = False
     numbering: bool = True
     space: Literal["none", "normal", "large"] = "normal"
+
+    @property
+    def handout(self):
+        return self.mode == '复习资料' and self.materialKind == 'document'
 
     def has_item_edits(self, section: int):
         return any(key.startswith((f'{section}.q', f'{section}.a', f'{section}.e')) for key in self.edits)

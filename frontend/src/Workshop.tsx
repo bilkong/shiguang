@@ -22,8 +22,8 @@ import { api, modes, type Result } from "./data";
 import type { Product } from "./Products";
 import { Promotion } from "./Promotion";
 import type { FinishedLayout } from "./Preview";
-import type { Layout } from "./ReviewLayout";
 import { useJobs, WorkingFiles } from "./Tasks";
+import { planStream } from "./workshopStream";
 import "./workshop.css";
 
 const Preview = lazy(() => import("./Preview"));
@@ -32,7 +32,6 @@ type Source = {
   templateIds?: Record<string,string>;
   material: Result["material"];
   mode: string;
-  reviewLayout: Layout;
   teacher: boolean;
   color: boolean;
   paper: string;
@@ -169,7 +168,14 @@ export function Workshop({
   };
   const [proposal, offer] = useState<Proposal>();
   const [planning, setPlanning] = useState<AbortController>();
-  useEffect(() => () => planning?.abort(), [planning]);
+  const [planDetail, setPlanDetail] = useState("");
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    if (!planning) return;
+    const start = Date.now();
+    const timer = window.setInterval(() => setSeconds(Math.floor((Date.now() - start) / 1000)), 1000);
+    return () => { clearInterval(timer); planning.abort(); };
+  }, [planning]);
   const [expanded, expand] = useState(false);
   const [message, compose] = useState("");
   const [history, remember] = useState<{before: Proposal; request: string; reply: string}[]>([]);
@@ -240,22 +246,34 @@ export function Workshop({
     await refresh();
     return updated;
   }
-  async function task(action: string, space: Space, file = "", signal?: AbortSignal) {
-    return (
-      await api("workshop/task", {
-        key: item.id,
-        version: space.version,
-        action,
-        file,
-      }, signal)
-    ).json();
+  async function task(action: string, space: Space) {
+    return (await api("workshop/task", { key: item.id, version: space.version, action })).json();
+  }
+  async function requestPlan(changes?: object) {
+    const controller = new AbortController();
+    const { signal } = controller;
+    setPlanning(controller);
+    setSeconds(0);
+    setPlanDetail(changes ? "正在提交调整要求" : "正在保存制作要求");
+    try {
+      const space = changes ? s : await save(s);
+      signal.throwIfAborted();
+      setPlanDetail("等待模型输出");
+      const result = await planStream<Proposal>({ key: item.id, version: space.version, ...changes }, signal, setPlanDetail);
+      signal.throwIfAborted();
+      return result;
+    } catch (err) {
+      if (!signal.aborted) throw err;
+      status("已取消规划");
+    } finally {
+      setPlanning(undefined);
+    }
   }
   function adjust() {
     const request = message.trim();
     if (!proposal || !request || busy || rangeError) return;
     const before = proposal;
     return run(async () => {
-      status("AI 正在调整方案…");
       const draft = {
         ...before,
         files: before.files.map(({name, kind, instruction, format, parent}) => ({
@@ -263,10 +281,11 @@ export function Workshop({
           parent: before.files.find(f => f.id === parent)?.name || "",
         })),
       };
-      const next: Proposal = await (await api("workshop/task", {
-        key: item.id, version: s.version, action: "plan", draft, brief: s.brief,
+      const next = await requestPlan({
+        draft, brief: s.brief,
         changes: [...history.slice(-19).map(h => h.request), request],
-      })).json();
+      });
+      if (!next) return;
       const added = next.files.filter(f => !before.files.some(d => d.name === f.name));
       const removed = before.files.filter(f => !next.files.some(d => d.name === f.name));
       const reply = [
@@ -334,7 +353,7 @@ export function Workshop({
       <Suspense fallback="正在打开成品…">
         <Preview
           key={`finished-${current.id}`}
-          id={current.kind === "answers" || !root?.source ? 2 : modes.indexOf(root.source.mode)} kind="" demo={false} defaultLayout="smart" remember={() => {}} saved={root?.source ?? undefined}
+          id={current.kind === "answers" || !root?.source ? 2 : modes.indexOf(root.source.mode)} kind="" demo={false} materialKind={current.kind === "mono" ? root?.kind : current.kind} remember={() => {}} saved={root?.source ?? undefined}
           result={{ material: { title: current.name, sections: root?.source?.material.sections ?? [] }, sources: [] }}
           back={() => nav({ id: String(item.id), tab: "files" }, { replace: true })}
           finished={{
@@ -344,7 +363,6 @@ export function Workshop({
                 path: `${base}/layout/${current.id}`,
                 version: s.version,
                 saved: current.finishedLayout ?? null,
-                ai: root?.source?.mode === "复习资料" && root.kind === "document" && current.kind !== "answers",
                 pending: job?.files.some(unit => unit.id === root?.id && unit.state !== "done"),
                 save: async finishedLayout => {
                   const response = await api(`${base}/layout/${current.id}/save`, {
@@ -382,7 +400,7 @@ export function Workshop({
           demo={false}
           result={{ material: src.material, sources: [] }}
           saved={src}
-          defaultLayout={src.reviewLayout || "smart"}
+          materialKind={current.kind}
           remember={() => {}}
           back={() => go("files")}
           commit={async (params) => {
@@ -446,7 +464,10 @@ export function Workshop({
         <section className="panel">
           {planning && (
             <div className="between">
-              <strong role="status">正在规划商品文件…</strong>
+              <div>
+                <strong role="status">{planDetail}</strong>
+                <div><small>已用 {Math.floor(seconds / 60)} 分 {seconds % 60} 秒 · 最多等待 10 分钟</small></div>
+              </div>
               <button type="button" className="outline" onClick={() => planning.abort()}>
                 取消规划
               </button>
@@ -547,24 +568,12 @@ export function Workshop({
               disabled={!!rangeError}
               onClick={() =>
                 run(async () => {
-                  const controller = new AbortController();
-                  const { signal } = controller;
-                  setPlanning(controller);
-                  try {
-                    const next = await save(s);
-                    signal.throwIfAborted();
-                    const result = await task("plan", next, "", signal);
-                    signal.throwIfAborted();
-                    offer(result);
-                    expand(false);
-                    remember([]);
-                    compose("");
-                  } catch (err) {
-                    if (!signal.aborted || !(err instanceof Error) || err.name !== "AbortError") throw err;
-                    status("已取消规划");
-                  } finally {
-                    setPlanning(undefined);
-                  }
+                  const result = await requestPlan();
+                  if (!result) return;
+                  offer(result);
+                  expand(false);
+                  remember([]);
+                  compose("");
                 })
               }
             >

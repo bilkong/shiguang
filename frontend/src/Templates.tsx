@@ -668,7 +668,7 @@ export function TemplatePicker({
                   change(next);
                 }}
               >
-                <option value="">自动 · {auto?.name || "原版"}</option>
+                <option value="">自动 · {auto?.name || "默认格式"}</option>
                 <option value="off">不使用模板</option>
                 {state.choices.map((t) => (
                   <option value={t.id} key={t.id}>

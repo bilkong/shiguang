@@ -33,7 +33,7 @@ reply 为简短中文回复，指出具体改动。仅回答问题、要求不�
 
 
 REVIEW_PROMPT = """
-复习资料按小节调整。只改用户指定的小节，其他内容不返回。当前排版 smart 为智能，table 为表格优先，text 为纯文本。
+复习资料按小节调整。只改用户指定的小节，其他内容不返回。按内容选择正文或对照表，保留原有步骤、对照和自然段。
 仅把已有表格展开为分点文字时，返回 sections 中的 reviewStyle 为 text，保留原有列名和单元格，程序会按列名展开。
 例如 {"reply":"第二节已改成分点讲解。","sections":{"2":{"reviewStyle":"text"}}}。
 将正文整理成表格时，在目标 sections 条目返回 reviewStyle 为 table、caption 简短表名、columns（2到4个列名）以及完整 items 数组。
@@ -42,7 +42,7 @@ REVIEW_PROMPT = """
 不要在同一轮同时替换整节 items 和逐条编辑。仅修改单元格内容时，在顶层 items 按全文连续编号返回该行完整 cells，其他内容不变。"""
 
 
-def apply_changes(material, changes, mode, layout):
+def apply_changes(material, changes, mode):
     data = material.model_dump()
     if changes.title is not None:
         data["title"] = changes.title
@@ -55,12 +55,6 @@ def apply_changes(material, changes, mode, layout):
         item_fields.add("cells")
         if any("items" in patch for patch in changes.sections.values()) and changes.items:
             raise ValueError("ambiguous item indices")
-        if any("reviewStyle" in patch for patch in changes.sections.values()):
-            # Freeze the other sections' visible styles before leaving a global override.
-            if layout != "smart":
-                for section in sections:
-                    section["reviewStyle"] = layout
-            layout = "smart"
     for mapping, targets, allowed in (
         (changes.sections, sections, section_fields),
         (changes.items, items, item_fields),
@@ -94,7 +88,7 @@ def apply_changes(material, changes, mode, layout):
                 options = {v.strip() for v in item.options}
                 if len(item.options) != 4 or len(options) != 4 or "" in options:
                     raise ValueError("invalid options")
-    return updated, layout
+    return updated
 
 
 async def revise(req: Revision):
@@ -110,8 +104,6 @@ async def revise(req: Revision):
             item["编号"] = number
     context = {"类型": req.mode, "当前资料": data, "最近对话": [t.model_dump() for t in req.history],
                "本轮要求": req.instruction}
-    if req.mode == "复习资料":
-        context["当前排版"] = req.reviewLayout
     previous = req.material.sections[0].ruleUse
     scope = previous.model_dump(exclude={'ids', 'revision'}) if previous else dict(scene=req.mode)
     guidance = rule_center.resolve(**scope, stage='资料修改', hints=req.instruction)[1]
@@ -121,8 +113,8 @@ async def revise(req: Revision):
     ])
     try:
         changes = Changes.model_validate_json(raw[raw.index("{"):raw.rindex("}") + 1])
-        updated, layout = apply_changes(req.material, changes, req.mode, req.reviewLayout)
+        updated = apply_changes(req.material, changes, req.mode)
     except (ValueError, AttributeError):
         raise HTTPException(422, "AI 返回的内容未通过格式或题目检查，原稿已保留。请换个说法重试。")
-    changed = updated != req.material or layout != req.reviewLayout
-    return {"reply": changes.reply, "material": updated if changed else None, "reviewLayout": layout}
+    changed = updated != req.material
+    return {"reply": changes.reply, "material": updated if changed else None}

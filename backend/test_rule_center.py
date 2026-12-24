@@ -160,3 +160,43 @@ class RuleTests(unittest.TestCase):
         method['enabled']=False
         self.save(2).raise_for_status()
         self.assertNotIn('修改后的方法',rc.resolve('语文','八年级','专项练习','阅读理解')[1])
+
+    def test_handout_preview_and_saved_overrides(self):
+        import asyncio
+        context = {'商品':'初中语文作文', '策划要求':{}}
+        f = workshop.File(id='draft', kind='document', name='作文讲评')
+        scope = rc.workshop_scope(context, f)
+        self.lib['rules'] = [r for r in self.lib['rules'] if not r['id'].startswith('cn_handout_')]
+        self.lib['rules'][0].update(enabled=False, text='之前保存的规范')
+        self.lib = self.save().raise_for_status().json()['library']
+        self.assertFalse(self.lib['rules'][0]['enabled'])
+        self.assertEqual(self.lib['rules'][0]['text'], '之前保存的规范')
+        rules = {r['id']:r for r in self.lib['rules'] if r['id'].startswith('cn_handout_')}
+        self.assertEqual(len(rules), 5)
+        rules['cn_handout_items']['enabled'] = False
+        rules['cn_handout_writing']['text'] = '结合两次修改说明语气差别。'
+        self.save(1).raise_for_status()
+        preview = self.client.post('/api/rules/preview', json=scope).raise_for_status().json()
+        material = Material(title=f.name, sections=[dict(heading='语气',items=[dict(text='试读两句话。')])])
+        with patch.object(workshop, 'ask', AsyncMock(return_value=material)) as ask:
+            result = asyncio.run(workshop.write(context, f))
+            prompt = ask.call_args.args[0]
+        self.assertIn(preview['prompt'], prompt)
+        self.assertEqual(result.material.sections[0].ruleUse.model_dump(), preview['usage'])
+        self.assertEqual(prompt.count('结合两次修改说明语气差别。'), 1)
+        self.assertNotIn('【修改前】', prompt)
+        self.assertNotIn('【短标签】', prompt)
+
+    def test_handout_matching(self):
+        def matches(scene='教学讲义', topic='阅读理解', hints='', subject='语文', stage=''):
+            ids = rc.resolve(subject, '', scene, topic, hints, stage)[0].ids
+            return {i.removeprefix('cn_handout_') for i in ids if i.startswith('cn_handout_')}
+        self.assertEqual(matches('商品策划'), {'plan'})
+        self.assertEqual(matches('商品策划', hints='每日阅读'), set())
+        self.assertEqual(matches('商品策划', hints='每日阅读，取消每日训练'), {'plan'})
+        self.assertEqual(matches(), {'items','reading'})
+        self.assertEqual(matches(topic='古诗文'), {'items','classics'})
+        self.assertEqual(matches(topic='写作'), {'items','writing'})
+        for fields in [dict(scene='专项练习'), dict(subject='英语'), dict(hints='只用自然段'),
+                       dict(stage='资料修改'), dict(topic='基础知识')]:
+            self.assertFalse(matches(**fields))

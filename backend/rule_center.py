@@ -66,6 +66,16 @@ group('reading', cn.READING, ['正文与段落序号','文体与段落格式','�
 group('write', cn.WRITE, ['学段与讲解示例','阅读选文与题组','写作与讲评','基础知识与仿写','古诗文与出处'], '语文')
 group('exercise', cn.EXERCISE, ['参考答案与评分依据'], '语文', '专项练习')
 group('plan', cn.PLAN, ['策划目标','文件分工','阅读题材','写作训练','古诗文与名著','独立答案册'], '语文', '商品策划')
+for suffix, name, scene, topic, text in [
+    ('plan', '拾光讲义 · 策划与实例', '商品策划', '', cn.HANDOUT_PLAN),
+    ('items', '拾光讲义 · 正文与短要点', '教学讲义', '', cn.HANDOUT_ITEMS),
+    ('reading', '拾光讲义 · 情节与人物', '教学讲义', '阅读理解', cn.HANDOUT_EXAMPLES['阅读理解']),
+    ('writing', '拾光讲义 · 修改对照', '教学讲义', '写作', cn.HANDOUT_EXAMPLES['写作']),
+    ('classics', '拾光讲义 · 诗词鉴赏与文言词义', '教学讲义', '古诗文', cn.HANDOUT_EXAMPLES['古诗文']),
+]:
+    rid = 'cn_handout_' + suffix
+    GROUPS[rid] = 'cn_handout'
+    DEFAULTS.append(Rule(id=rid, name=name, subject='语文', scene=scene, topic=topic, level='建议', text=text))
 for key, scene, name, text in [
     ('exam','智能出卷','试卷难度与分值','按学段、考查范围和分值安排难度梯度，避免题目之间互相提示。'),
     ('lesson','备课资料','课堂活动','课堂活动写清教师引导、学生任务和可观察的学习结果。'),
@@ -82,13 +92,18 @@ for key, name, scope, description, text in tm.METHODS:
 BUILTIN = {rule.id: rule for rule in DEFAULTS}
 LOCKED = ['模型需按指定的字段和数据类型返回完整资料。', '试卷须符合已选题数和总分，练习题必须有题干与答案。',
           '学生版隐藏独立答案和解析。成品会清理明确的留行制作指令。',
+          '复习资料和商品讲义统一采用拾光讲义。系统只将关系明确的短条目转为图示，保留原文和练习。停用讲义建议不会关闭成品排版。',
           '语文阅读的选文、题干和解析分开存储。现代文篇名单独一行居中，正文按模板排版。系统统一生成题号和答题区。']
+
+
+# Give existing libraries room for the new defaults, even at the old quota.
+HANDOUT_DEFAULTS = [r for r in DEFAULTS if GROUPS.get(r.id) == 'cn_handout']
 
 
 class Library(BaseModel):
     model_config = ConfigDict(extra='forbid')
     schemaVersion: Literal[1] = 1
-    rules: list[Rule] = Field(max_length=300)
+    rules: list[Rule] = Field(max_length=300 + len(HANDOUT_DEFAULTS))
     layout: ReadingLayout
     templates: list[ReadingLayout] = Field(default_factory=templates.defaults, max_length=100)
 
@@ -107,9 +122,10 @@ class Library(BaseModel):
             elif not rule.id.startswith('custom_'):
                 raise ValueError('未知规则')
         self.rules.extend(r for r in DEFAULTS if r.id not in ids)
-        for kind, maximum in [('rule', 200), ('method', 100)]:
+        for kind, maximum in [('rule', 200 + len(HANDOUT_DEFAULTS)), ('method', 100)]:
+            allowance = sum(len(r.text) for r in HANDOUT_DEFAULTS) if kind == 'rule' else 0
             entries = [r for r in self.rules if r.kind == kind]
-            if len(entries) > maximum or sum(len(r.text) for r in entries if r.enabled) > 32000:
+            if len(entries) > maximum or sum(len(r.text) for r in entries if r.enabled) > 32000 + allowance:
                 raise ValueError('规则内容过长')
         return self
 
@@ -185,6 +201,16 @@ def infer(text):
     return ''
 
 
+DAILY_REQUEST = r"(?:第\s*)?[零一二三四五六七八九十百两\d]+\s*天|每日|每天|按天|日练|按日|逐日|第\s*[\d一二三四五六七八九十]+\s*日|日打卡|(?i:Day\s*\d+)"
+
+
+def requested(hints, pattern):
+    for clause in reversed(re.split(r"[，。；,;\n]", hints)):
+        if re.search(pattern, clause):
+            return not re.search(r"不要|不需要|无需|取消|去掉|删除|去除|不用|不含|不加|不按|不做|移除|不再|不设|别加|不安排", clause)
+    return False
+
+
 def workshop_scope(context, file=None, exercise=False):
     brief = context.get('策划要求', {})
     name = file.name if file else ''
@@ -258,7 +284,7 @@ def structural_prompt(lib, scope, reading):
 SCOPE_LABELS = dict(subject='学科', grade='年级', scene='资料类型', topic='训练主题')
 
 
-def exclusion(r, scope, stage, hints, focused, reading):
+def exclusion(r, scope, stage, hints, focused, reading, allow_handout):
     if not r.enabled:
         return '已停用'
     for k, value in scope.items():
@@ -270,6 +296,13 @@ def exclusion(r, scope, stage, hints, focused, reading):
     if not tm.applies(r.condition, scene, hints):
         return '未满足条件 · ' + r.condition
     key = GROUPS.get(r.id)
+    if key == 'cn_handout':
+        if not allow_handout or stage == '资料修改':
+            return '仅用于讲义策划和原稿制作'
+        if scene == '商品策划' and requested(hints, DAILY_REQUEST):
+            return '按日训练沿用日程结构'
+        if not cn.handout_applies(dict(scope, hints=hints)):
+            return '仅用于阅读、写作和古诗文讲义，尊重纯文本要求'
     if key == 'write' and scene not in ('专项练习','教学讲义'):
         return '仅用于专项练习或教学讲义'
     if key == 'reading' and scene not in ('专项练习','智能出卷'):
@@ -299,7 +332,7 @@ def conflicts(entries):
     return warnings
 
 
-def evaluate(subject='', grade='', scene='', topic='', hints='', stage=''):
+def evaluate(subject='', grade='', scene='', topic='', hints='', stage='', *, allow_handout=True):
     revision, lib = current()
     stage = stage or tm.stage_for(scene)
     scope = dict(subject=subject, grade=grade, scene=scene, topic=topic)
@@ -308,7 +341,7 @@ def evaluate(subject='', grade='', scene='', topic='', hints='', stage=''):
     buckets = {'必须': [], '教研方法': [], '建议': []}
     skipped, matched, seen = [], [], {}
     for r in lib.rules:
-        reason = exclusion(r, scope, stage, hints, focused, reading)
+        reason = exclusion(r, scope, stage, hints, focused, reading, allow_handout)
         if reason:
             skipped.append(dict(id=r.id, reason=reason))
             continue
@@ -364,8 +397,8 @@ def simulate(body: Simulation):
     return evaluate(**args)
 
 
-def resolve(subject='', grade='', scene='', topic='', hints='', stage=''):
-    result = evaluate(subject, grade, scene, topic, hints, stage)
+def resolve(subject='', grade='', scene='', topic='', hints='', stage='', *, allow_handout=True):
+    result = evaluate(subject, grade, scene, topic, hints, stage, allow_handout=allow_handout)
     return result['usage'], result['prompt']
 
 

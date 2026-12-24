@@ -1,21 +1,19 @@
 import { useEffect, useRef, useState } from "react";
 import { Send, Square, Undo2, Redo2 } from "lucide-react";
 import { api, modes, type Result } from "./data";
-import type { Layout } from "./ReviewLayout";
 
 type Material = Result["material"];
-type Turn = { before?: Layout; reviewLayout?: Layout } & (
+type Turn = (
   | { instruction: string; reply: string; material?: Material }
   | { manualTitle: true; material: Material }
 );
-export type Conversation = { turns: Turn[]; cursor: number; layout?: Layout };
+export type Conversation = { turns: Turn[]; cursor: number };
 
-export function RevisionChat({ id, material, chat, update, locked, reviewLayout, pending, setPending }: {
+export function RevisionChat({ id, material, chat, update, locked, pending, setPending }: {
   id: number;
   material: Material;
   chat: Conversation;
-  update: (next: Conversation, layout?: Layout) => void;
-  reviewLayout?: Layout;
+  update: (next: Conversation) => void;
   locked: boolean;
   pending: string;
   setPending: (instruction: string) => void;
@@ -45,15 +43,13 @@ export function RevisionChat({ id, material, chat, update, locked, reviewLayout,
     setError("");
     try {
       const response = await api("revise", {
-        mode: modes[id], material, instruction, reviewLayout,
+        mode: modes[id], material, instruction,
         history: active.filter(t => "instruction" in t).slice(-6)
           .map(({ instruction, reply }) => ({ instruction, reply })),
       }, controller.signal);
       const data = await response.json();
       if (controller.signal.aborted) return;
-      const switched = reviewLayout && data.reviewLayout && data.reviewLayout !== reviewLayout;
-      const turn = { instruction, ...data, before: switched ? reviewLayout : undefined };
-      update({ turns: [...active, turn], cursor: cursor + 1 }, switched ? data.reviewLayout : undefined);
+      update({ turns: [...active, { instruction, ...data }], cursor: cursor + 1 });
       setText("");
     } catch (e) {
       if (!controller.signal.aborted) setError((e as Error).message);
@@ -69,12 +65,11 @@ export function RevisionChat({ id, material, chat, update, locked, reviewLayout,
         <strong>第 {1 + active.filter(t => t.material).length} 版</strong>
         <button disabled={disabled || undoTo < 0} onClick={() => {
           setError("");
-          update({ turns, cursor: undoTo }, turns[undoTo].before);
+          update({ turns, cursor: undoTo });
         }}><Undo2 size={15} />撤销</button>
         <button disabled={disabled || redoIndex < 0} onClick={() => {
           setError("");
-          const turn = turns[redoIndex];
-          update({ turns, cursor: nextEdit < 0 ? turns.length : nextEdit }, turn.before && turn.reviewLayout);
+          update({ turns, cursor: nextEdit < 0 ? turns.length : nextEdit });
         }}><Redo2 size={15} />重做</button>
       </div>
       <div className="revision-log" ref={log} role="log">

@@ -46,7 +46,6 @@ export const subjects = (grade: string) => {
 };
 export type Result = {
   reduced?: boolean;
-  reviewLayout?: import("./ReviewLayout").Layout;
   initialPdf?: Blob;
   material: { title: string; sections: unknown[] };
   sources: { url: string; title: string }[];

@@ -4,11 +4,12 @@ import io, re, zipfile, os, sys, shutil, threading
 from html import escape
 from pathlib import Path
 import pymupdf as fitz
-from playwright.sync_api import sync_playwright
+from contextlib import ExitStack
+from playwright.sync_api import sync_playwright, Error as BrowserError
 from docx import Document
 from docx.shared import Mm, Pt, RGBColor
 from docx.oxml import OxmlElement, parse_xml
-from docx.oxml.ns import qn
+from docx.oxml.ns import qn, nsdecls
 from latex2mathml.converter import convert as mathml
 from mathml2omml import convert as omml
 from fastapi import HTTPException
@@ -16,7 +17,7 @@ from .service import ROOT
 from .models import Render
 from .review import EMPHASIS, TABLE_CSS, html_table, word_table
 from .exam import heading
-from . import chinese_workshop as cn, templates
+from . import chinese_workshop as cn, templates, handout
 from .layout import PAPER, SPACE, word_layout, impose, margins
 
 KATEX = ROOT / "frontend/node_modules/katex/dist"
@@ -134,6 +135,7 @@ def document_rows(req, editor=None):
         yield "meta", f"班级 __________    姓名 __________    满分 {total} 分", None, ''
     number = 0
     table_number = 0
+    charts_by_section = handout.plan(req) if editor is None else {}
     for index, section in enumerate(req.material.sections, 1):
         layout = req.layouts.get(str(index))
         if layout and layout.id == 'reading':
@@ -159,7 +161,7 @@ def document_rows(req, editor=None):
                 key = f'{index}.p{j}'
                 if not deleted(key):
                     yield kind, value(key, kind, line, layout), None, key
-        style = section.reviewStyle if req.reviewLayout == "smart" else req.reviewLayout
+        style = section.reviewStyle
         if (not layout and not section.reading and req.mode == "复习资料"
                 and (style == "table" or (style == "smart" and section.columns))
                 and not req.has_item_edits(index)):
@@ -185,7 +187,18 @@ def document_rows(req, editor=None):
                 ),
                 '',
             )
+        charts = charts_by_section.get(index, [])
+        if charts and charts[0].replace_count is None:
+            for chart in charts:
+                yield 'diagram', chart.description, chart, ''
+            continue
         for local, (j, i) in enumerate(items, 1):
+            if charts:
+                chart = charts[0]
+                if j == chart.at:
+                    yield 'diagram', chart.description, chart, ''
+                if chart.at <= j < chart.at + chart.replace_count:
+                    continue
             key = f'{index}.q{j}'
             number += 1
             prefix = f"{number}. （{i.score} 分）" if exam else ""
@@ -296,9 +309,25 @@ def drawing_stream(fig):
 
 
 def word(req):
+    # Rasterize only diagrams. All other Word content stays editable.
+    with ExitStack() as stack:
+        return _word(req, stack)
+
+
+def _word(req, stack):
+    chart_page = None
+    browser_failed = False
+    styled = req.handout
     doc = Document()
     page = doc.sections[0]
     word_layout(page, req)
+    if styled:
+        page.header_distance = Mm(6)
+        brand = page.header.paragraphs[0].add_run('拾光教研    /    专题讲义')
+        brand.bold = True
+        brand.font.size = Pt(9)
+        if req.color:
+            brand.font.color.rgb = RGBColor.from_string('126961')
     space = SPACE[req.space] if req.mode == "智能出卷" and not req.teacher else 0
     normal = doc.styles["Normal"]
     normal.font.name = "Arial"
@@ -308,6 +337,10 @@ def word(req):
         "Microsoft YaHei" if sys.platform == "win32" else "PingFang SC",
     )
     pair = None
+    if styled:
+        normal.paragraph_format.space_after = Pt(4)
+        if sys.platform == 'darwin':
+            normal.element.rPr.rFonts.set(qn('w:eastAsia'), 'Hiragino Sans GB')
     for kind, text, fig, layout, before, side, edit in styled_rows(req):
         if kind == "table":
             word_table(doc, req, fig, text, write_text, drawing_stream)
@@ -326,6 +359,28 @@ def word(req):
         fmt = p.paragraph_format
         if before and not side:
             fmt.page_break_before = True
+        if kind == 'diagram':
+            fmt.line_spacing = 1.0
+            fmt.space_after = Pt(3)
+            if not browser_failed:
+                try:
+                    if chart_page is None:
+                        pw = stack.enter_context(sync_playwright())
+                        browser = pw.chromium.launch(executable_path=browser_path())
+                        stack.callback(browser.close)
+                        chart_page = browser.new_page(device_scale_factor=3)
+                    chart_page.set_content('<style>body{margin:0}svg{white-space:pre}</style>' + handout.svg(fig, req.color))
+                    png = chart_page.locator('svg').screenshot(timeout=8000)
+                    width = (PAPER[req.paper][0] - margins(req)) / (1 if req.paper == 'A4' else 2) - 16
+                    p.alignment = 1
+                    shape = p.add_run().add_picture(io.BytesIO(png), width=Mm(width))
+                    shape._inline.docPr.set('descr', text)
+                    continue
+                except BrowserError:
+                    # Word export also works on hosts without a browser.
+                    browser_failed = True
+            p.add_run(text)
+            continue
         if kind == "picture":
             p.alignment = 1
             fmt.keep_with_next = True
@@ -333,7 +388,7 @@ def word(req):
             shape = p.add_run().add_picture(io.BytesIO(fig), width=Mm(150))
             shape._inline.docPr.set("descr", text)
             continue
-        fmt.line_spacing = layout.leading/100 if layout else 1.4
+        fmt.line_spacing = layout.leading/100 if layout else (1.2 if styled else 1.4)
         if layout and kind not in ('heading','solution'):
             p.alignment = {'left':0,'center':1,'right':2,'justify':3}[layout.align]
             if kind in ('prose','passage','passage-title'):
@@ -346,6 +401,21 @@ def word(req):
             fmt.first_line_indent = Pt(layout.size * layout.indent if layout else 0)
         if kind in ("title", "meta", "passage-title"):
             p.alignment = 1
+        if styled and kind == 'title':
+            p.alignment = 0
+        if styled and kind == 'heading':
+            border = 'DD833A' if req.color else '444444'
+            fmt.left_indent = Pt(8)
+            fmt.space_before = Pt(8)
+            fmt.space_after = Pt(5)
+            props = p._p.get_or_add_pPr()
+            props.insert_element_before(parse_xml(
+                f'<w:pBdr {nsdecls("w")}><w:left w:val="single" w:sz="24" w:space="6" w:color="{border}"/></w:pBdr>'
+            ), 'w:spacing', 'w:ind')
+        if styled and req.color and kind in ('passage', 'solution'):
+            shade = OxmlElement('w:shd')
+            shade.set(qn('w:fill'), 'EDF6F2' if kind == 'passage' else 'FFF3DD')
+            p._p.get_or_add_pPr().insert_element_before(shade, 'w:spacing', 'w:ind')
         if edit and edit.align:
             p.alignment = {'left':0,'center':1,'right':2}[edit.align]
         if kind == "question" and not fig and space:
@@ -363,7 +433,8 @@ def word(req):
                 r.bold = edit.bold
             if req.color and kind in ("heading", "title", "solution"):
                 r.font.color.rgb = RGBColor.from_string(
-                    "077668" if kind == "solution" else "2055AA"
+                    ('694423' if kind == 'solution' else '116960') if styled else
+                    ('077668' if kind == 'solution' else '2055AA')
                 )
         if fig:
             picture = target.add_paragraph()
@@ -444,6 +515,9 @@ def pdf(req):
             body += f'<h1 style="{style}">{rich(text)}</h1>'
             continue
 
+        if kind == 'diagram':
+            body += handout.svg(fig, req.color)
+            continue
         if kind == "table":
             body += html_table(fig, text, rich, figure)
             continue
@@ -471,7 +545,7 @@ def pdf(req):
     h1,.meta{text-align:center;break-after:avoid}h1{font-size:19pt;margin:0 0 12pt}.heading{font-size:14pt;font-weight:bold;border-bottom:1px solid;padding:4px 8px;margin:14pt 0 6pt;break-after:avoid}
     .solution{font-size:10.5pt;padding:5px 10px;background:#f6f6f6}.passage{font-size:11pt;line-height:1.8;margin:6pt 0}.question,.compact{margin:9pt 0 4pt;break-inside:avoid}.space{height:34pt}svg{display:block;margin:10px auto}.katex{white-space:normal}"""
     css += '.prose{orphans:2;widows:2}svg{max-width:100%}'
-    if req.mode == "复习资料" and req.reviewLayout != "text":
+    if req.mode == "复习资料":
         css += TABLE_CSS
         if req.color:
             css += ".review strong{color:#b42318}"
@@ -479,6 +553,9 @@ def pdf(req):
         css += ".question{padding-bottom:" + str(SPACE[req.space]) + "mm}"
     if req.color:
         css += "h1,.heading{color:#1950a0}.heading{background:#edf5ff;border:0;border-left:4px solid #387ee8}.solution{color:#10685e;background:#effbf6}"
+    styled = req.handout
+    if styled:
+        css += handout.CSS if req.color else handout.MONO
     with sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=browser_path())
         try:
@@ -504,6 +581,10 @@ def pdf(req):
                 print_background=True,
                 margin=dict(top="16mm", bottom="18mm", left="8mm", right="8mm"),
             )
+            if styled:
+                ink = '#146b67' if req.color else '#333'
+                options.update(display_header_footer=True, footer_template='<span></span>',
+                               header_template=f'<div style="margin:0 8mm;width:100%;font: bold 12px sans-serif;color:{ink};border-bottom:1px solid #bbb;padding-bottom:4px">拾光教研　 /　 专题讲义</div>')
             data = page.pdf(**options)
             with LOCK, fitz.open(stream=data, filetype="pdf") as src:
                 short = columns == 2 and len(src) == 1

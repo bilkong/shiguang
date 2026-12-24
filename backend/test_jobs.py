@@ -152,7 +152,8 @@ class QueueTests(unittest.TestCase):
         gate.set()
         paused = self.wait(jid, 'paused')
         self.assertEqual([f["state"] for f in paused["files"]], ["done","failed","done","queued"])
-        body = dict(version=paused["version"],layout=dict(mode='table'))
+        edits = {'title': {'text': '暂停时修改的标题'}}
+        body = dict(version=paused["version"], layout=dict(edits=edits))
         path = self.url+'/layout/a/save'
         saved = self.c.post(path,json=body).raise_for_status().json()
         self.assertEqual(self.c.post(path,json=body).status_code,409)
@@ -161,7 +162,8 @@ class QueueTests(unittest.TestCase):
         self.action(jid,'retry')
         self.wait(jid,'done')
         self.assertEqual(calls, ['a','b','c','b','d'])
-        self.assertEqual(self.c.get(self.url).json()['files'][0]['finishedLayout']['mode'],'table')
+        layout = self.c.get(self.url).json()['files'][0]['finishedLayout']
+        self.assertEqual(layout['edits']['title']['text'], edits['title']['text'])
 
     def test_restart_preserves_checkpoint(self):
         started=threading.Event()

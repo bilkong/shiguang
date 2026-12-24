@@ -480,7 +480,7 @@ class Tests(unittest.TestCase):
             self.assertEqual(len(generated.json()["material"]["sections"][0]["items"]), 55)
             self.assertIn("文言现象", model.await_args.args[1][0]["content"])
             self.assertEqual(self.c.post("/api/generate", json=dict(req, reviewLayout="text")).status_code, 200)
-            self.assertIn("纯文本", model.await_args.args[1][0]["content"])
+            self.assertIn("智能排版", model.await_args.args[1][0]["content"])
         settings = dict(mode="复习资料", material=doc, teacher=False, color=True)
         def render(output, **overrides):
             response = self.c.post("/api/render", json=dict(settings, output=output, **overrides))
@@ -489,10 +489,9 @@ class Tests(unittest.TestCase):
         word = Document(io.BytesIO(render("docx")))
         self.assertEqual(word.tables[0].cell(1, 2).text, "阙同缺，空隙。")
         self.assertIn("tblHeader", word.tables[0]._tbl.xml)
-        self.assertIn("B42318", word.tables[0]._tbl.xml)
+        self.assertIn("126960", word.tables[0]._tbl.xml)
         plain = Document(io.BytesIO(render("docx", reviewLayout="text")))
-        self.assertFalse(plain.tables)
-        self.assertIn("【说明】阙同缺，空隙。", plain.paragraphs[2].text)
+        self.assertEqual(plain.tables[0].cell(1, 2).text, "阙同缺，空隙。")
         with fitz.open(stream=render("pdf"), filetype="pdf") as pdf:
             self.assertGreater(len(pdf), 1)
             self.assertTrue(all("例句" in page.get_text() for page in pdf))
@@ -511,8 +510,8 @@ class Tests(unittest.TestCase):
                          output="pdf", reviewLayout=layout)
             return [text for kind, text, _ in rows(req) if kind == "table"]
         self.assertEqual(tables(doc), ["表 1　字词辨析"])
-        self.assertEqual(len(tables(doc, "table")), 3)
-        self.assertFalse(tables(doc, "text"))
+        self.assertEqual(tables(doc, "table"), tables(doc))
+        self.assertEqual(tables(doc, "text"), tables(doc))
         def revise(layout, change):
             with patch.object(service, "config", return_value={}), patch.object(
                 service, "invoke", AsyncMock(return_value=json.dumps(dict(reply="已改", sections=change)))
@@ -522,12 +521,12 @@ class Tests(unittest.TestCase):
                 self.assertEqual(response.status_code, 200)
                 return response.json()
         result = revise("table", {"2": {"reviewStyle": "text"}})
-        self.assertEqual(result["reviewLayout"], "smart")
-        self.assertEqual(len(tables(result["material"])), 2)
+        self.assertNotIn("reviewLayout", result)
+        self.assertFalse(tables(result["material"]))
         self.assertEqual(result["material"]["sections"][1]["items"][0]["cells"], ["完全没有空隙。"])
         result = revise("text", {"1": {"reviewStyle": "table", "columns": ["步骤", "做法"],
                                       "items": [{"text": "第一步", "cells": ["先找动词。"]}]}})
-        self.assertEqual(tables(result["material"]), ["表 1　阅读方法"])
+        self.assertEqual(tables(result["material"]), ["表 1　阅读方法", "表 2　字词辨析"])
 
     def test_multiple_pages(self):
         req = dict(

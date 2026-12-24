@@ -4,6 +4,7 @@ import json
 import logging
 import re
 from fastapi import HTTPException
+from fastapi.encoders import jsonable_encoder
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, model_validator
 
@@ -107,19 +108,25 @@ def validate(f, sections):
         raise HTTPException(422, f'本次生成{size}字符，超过{limit}字符上限。{advice}')
 
 
-def stream_batch(run):
+def stream_batch(run, *, planning=False):
     async def events():
         queue = asyncio.Queue()
         async def produce():
             try:
                 result = await run(queue.put_nowait)
-                result['space'] = result['space'].model_dump(mode='json')
+                if planning:
+                    result = jsonable_encoder(result)
+                else:
+                    result['space'] = result['space'].model_dump(mode='json')
                 queue.put_nowait({'result': result})
             except HTTPException as exc:
                 queue.put_nowait({'error': exc.detail})
             except Exception:
-                logging.exception('Workshop production failed')
-                queue.put_nowait({'error': '制作中断，请刷新后从已保存的进度继续。'})
+                if planning:
+                    queue.put_nowait({'error': '策划中断，原有方案已保留。'})
+                else:
+                    logging.exception('Workshop production failed')
+                    queue.put_nowait({'error': '制作中断，请刷新后从已保存的进度继续。'})
         task = asyncio.create_task(produce())
         try:
             while True:

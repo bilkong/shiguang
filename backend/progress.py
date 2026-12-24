@@ -19,7 +19,7 @@ def completion_status(notify, reason, transport, chars):
         notify(completion=dict(finish=finish, transport=transport, chars=chars))
 
 
-async def stream_chat(client, url, headers, payload, notify, *, review=False):
+async def stream_chat(client, url, headers, payload, notify, *, review=False, report_connection=False):
     async with client.stream(
         "POST", url, headers=headers, json={**payload, "stream": True}
     ) as response:
@@ -28,6 +28,8 @@ async def stream_chat(client, url, headers, payload, notify, *, review=False):
             notify(fallback=True)
             return None
         response.raise_for_status()
+        if report_connection:
+            notify(connected=True)
         if "application/json" in response.headers.get("content-type", ""):
             choice = json.loads(await response.aread())["choices"][0]
             completion_status(notify, choice.get("finish_reason"), 'json', len(choice.get('message', {}).get('content') or ''))
